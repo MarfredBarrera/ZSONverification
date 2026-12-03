@@ -39,8 +39,4 @@ services:
       - ./docker/sam3d-env:/usr/local/bin/sam3d-env:ro
       - ${DATA_DIR:-./data}:/data
       - ${OUTPUT_DIR:-./outputs}:/outputs
-      # Objaverse slice on the NAS; read-only, the harness never writes here.
-      - ${OBJAVERSE_DIR:-/ICONAS/users/marfred/objaverse}:/data/objaverse_nas:ro
-      # ViewActive GLB downloads; large, so kept on the NAS (writable).
-      - ${VIEWACTIVE_OBJAVERSE_DIR:-/ICONAS/users/marfred/objaverse_viewactive}:/data/objaverse_viewactive
     command: [bash]

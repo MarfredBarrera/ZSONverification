@@ -31,3 +31,18 @@ def decode(text, mode="RGB"):
 
     with Image.open(io.BytesIO(base64.b64decode(text))) as image:
         return image.convert(mode)
+
+
+def outlined(image, mask):
+    """``image`` with the object under ``mask`` outlined in red (the frame JEV names)."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    image = image.convert("RGB")
+    mask = mask.convert("L").resize(image.size, Image.Resampling.NEAREST).point(lambda p: 255 if p > 0 else 0)
+    if mask.getbbox() is None:
+        raise ValueError("empty object mask")
+    edge = (np.asarray(mask.filter(ImageFilter.MaxFilter(7))) > 0) & (np.asarray(mask) == 0)
+    pixels = np.asarray(image).copy()
+    pixels[edge] = (255, 0, 0)
+    return Image.fromarray(pixels)
+

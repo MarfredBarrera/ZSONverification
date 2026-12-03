@@ -10,7 +10,7 @@ clusters of their own use `nav/gate/clusters.py`; `client.detect` gives them SAM
 
 ```
 nav/gate      client.py (HTTP to perception.server), evidence.py, gate.py (VerificationGate), approach.py (LiveApproach),
-              ground_truth.py (logging helpers)
+              self_trigger.py (SELF_TRIGGER arm), clusters.py, ground_truth.py (logging helpers)
 nav/approach  mppi.py (MppiV15 + closer.py warm start), decide.py (belief + fused SAM3 verdict), size_opinion.py,
               local_nav.py, geom.py, scene.py
 nav/lastmile  split.py (SplitNav), medial.py (A* on the agent's state lattice), collision_map.py, body_map.py
@@ -41,6 +41,7 @@ metres `H x W float32` (sensor range 5 m), `label` the target category.
 | `gate.finish_external_approach(request, step, approach.result, approach_log)`; `gate.remember_object(approach.object_points(), state)` | the approach ended | | the verdict (state `1`, `-1`, `2`) to return to the planner |
 | `EpisodeCollisionMap(sim).update(depth, moved_forward, position, yaw)` | every step (split navigation) | | the map `SplitNav` plans on (`.lmap`) |
 | `SplitNav().act(native_action, target, sim, pose_pf, gate, body_map)` | before executing a motion action | `target = {cluster_id, x, y, accepted, heading_to_object, log}`: the planner's current target and whether it is gate-accepted (or an undecided object it navigates to) | `(override action or None, info)`: an override replaces the planner's action, `None` keeps it; the planner's STOP is never overridden |
+| `SelfTrigger(gate, clusters=None)`: `.assign(centroids)`, `.undecided()`, `.request(cid)`, `.accepted(ids)`, `.accepted_cluster(request)` | the self-trigger arm (below) | SAM3 detections' world centroids | cluster ids, the undecided clusters and their synthesized `gate.handle` requests, the detections of accepted clusters, our cluster for a planner request (raises if none) |
 | `gate.finish_episode()`, `gate.pop_events()` | episode end / per step | | counts, decision events for the step record |
 
 The decision flow of a request: JEV judges only the uncertainty of the first frame; a sure frame is decided by SAM3's raw
@@ -62,6 +63,20 @@ planner's own navigation (optionally split navigation) goes on to the object.
   `execute_step`. Sliding must be off.
 - Runs: `planners/ApexNav/scripts/run_pool.sh` (arms `baseline`, `split`), outputs in `planners/ApexNav/videos/<run>`; score
   with `python -m nav.eval.closer_attrib` / `nav.eval.nav_table`.
+
+## Self-trigger arm (`SELF_TRIGGER=true`, `nav/gate/self_trigger.py`)
+
+The verification pipeline is the planner's target perception; the planner only explores and navigates. Every step the adapter
+calls `client.detect(url, rgb, gate.episode["target"])` (SAM3, score >= 0.3, as in the approach), gives the masks' world
+centroids stable ids (`SelfTrigger.assign`, `Clusters`) and passes them to `gate.observe` as the target detections (label 0;
+fusion = `trigger.clusters.fusion()`). Every cluster the gate has not decided (`undecided()`, after the planner's initial spin)
+is judged at once with `gate.handle(trigger.request(cid), ...)`: accept, reject / defer (the planner never hears of it), or
+state 3, which is the usual approach (ApexNav: `run_gate_approach` inside the step, before ACTION_FINISH, so the planner plans
+after it; VLFM: its native pointnav, then `LiveApproach`). The planner's own target-class detector is off and it receives target
+masks only for accepted clusters (score 1.0), every step they are seen; its other classes are untouched. A request the planner
+then sends for an accepted object is answered `accept` by `accepted_cluster` (the nearest accepted cluster; anything else
+raises). ApexNav: `execute_step` / `run_episode` of `habitat_evaluation.py`, run arm `self` (`NAV_SPLIT=true`); VLFM:
+`zson_adapter.py` (`detect`, `_feed_accepted`), run arm `vlfm_self`.
 
 ## Writing another adapter (e.g. VLFM)
 

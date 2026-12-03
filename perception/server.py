@@ -1,47 +1,37 @@
-"""Serve ``perception.Verifier`` over HTTP, for a planner in another container (ApexNav).
+"""Serve ``perception.Verifier`` over HTTP, for a planner in another container (ApexNav, VLFM, StopWatch).
 
-    sam3d-env core python -m perception.server --host 0.0.0.0 --port 8770 --gpu G --selector vqf \\
-        --threshold 0.15 --on-uncertain input --log-dir outputs/apexnav_gate/server
-    sam3d-env core python -m perception.server --host 0.0.0.0 --port 8770 --gpu G --selector d1 \\
-        --log-dir outputs/apexnav_online/<run>/server      # D1: int8 Qwen + SAM3D grid, d1_gate.json
-    sam3d-env core python -m perception.server --host 0.0.0.0 --port 8770 --gpu G --selector jev_sam3 \
+    sam3d-env core python -m perception.server --host 0.0.0.0 --port 8770 --gpu G \
         --log-dir outputs/apexnav_online/<run>/server      # JEV gate (uncertainty) + SAM3 (decision)
     sam3d-env core python -m perception.server ping http://localhost:8770
-    sam3d-env core python -m perception.server verify http://localhost:8770 \\
-        --image frame.jpg --mask mask.png --target tv --elevation 30
+    sam3d-env core python -m perception.server verify http://localhost:8770 \
+        --image frame.jpg --mask mask.png --target tv
 
 One ``Verifier`` with fixed settings per run; requests are served one at a time.
 
 - ``GET /health`` -> ``{ok, protocol, settings, workers}``; ``ok`` is false (status 503)
   once a model worker has died, and the server then exits with status 1.
-- ``POST /verify`` with ``{protocol, request_id, image, mask, target, input_elevation,
-  vocabulary?}`` (images base64 PNG/JPEG, mask nonzero on the object) ->
-  ``{ok, verdict, view_image}``: ``Verdict.summary()`` and the judged SAM3D view as
-  base64 PNG (null unless ``judged == "view"``; with selector ``qwen_grid``, the
-  grid Qwen saw when ``judged == "qwen"``). ``verdict.status`` is the three-way
-  qwen_grid / d1 verdict (correct/wrong/insufficient; null for the binary selectors), with
-  ``verdict.source`` (sam3/qwen/jev), ``verdict.gate`` and ``verdict.qwen`` (null unless Qwen was asked);
-  selector jev_sam3: ``verdict.gate`` holds JEV's folded naming distribution, entropy, contention, their
-  percentiles, score and threshold, ``verdict.jev`` the raw distribution (``perception.jev``).
+- ``POST /verify`` with ``{protocol, request_id, image, mask, target, input_elevation?,
+  vocabulary?}`` (images base64 PNG/JPEG, mask nonzero on the object) -> ``{ok, verdict, view_image: null}``:
+  ``Verdict.summary()``; ``verdict.status`` correct/wrong/insufficient, ``verdict.source`` sam3/jev,
+  ``verdict.gate`` JEV's folded naming distribution, entropy, contention, their percentiles, score and
+  threshold, ``verdict.jev`` the raw distribution (``perception.jev``).
   A malformed request is a 400, a verifier failure a 500, both ``{ok: false, error}``.
-- ``POST /verify_views`` (selector d1 or jev_sam3; ``settings.multiview`` is true) with ``{protocol,
-  request_id, target, vocabulary?, sam3: fallback|always|never, grid?, grid_view?, crop_small?,
-  forced2?, forced2_min?, sam3_shortcut?, grid_scores?, forced?, views: [{image, mask, input_elevation,
-  step, index, range_m, scores?, jev?}]}``: one decision over up to 8 views of one object, nearest
-  first (``Verifier.verify_views``; ``scores`` are SAM3 scores and ``jev`` raw JEV probabilities
+- ``POST /verify_views`` with ``{protocol, request_id, target, vocabulary?, forced?, views: [{image, mask,
+  step, index, range_m, scores?, jev?}]}``: one decision over up to 8 views of one object, nearest first
+  (``Verifier.verify_views``; ``scores`` are SAM3 scores and ``jev`` raw JEV probabilities
   (``per_view[].probabilities``) cached by the caller, so each view is judged once) ->
-  ``{ok, verdict: ViewsVerdict.summary(), grid_image}``. Every image must be exactly 640x480
+  ``{ok, verdict: ViewsVerdict.summary(), grid_image: null}``. Every image must be exactly 640x480
   (never resized, so offline replays and live requests match) with a non-empty mask.
-  Selector jev_sam3: JEV names each view and its frozen gate judges the mean distribution; unforced and
-  unsure -> insufficient; otherwise (``forced``, default true, or JEV sure) SAM3 over the views decides:
-  correct iff the target has the highest ``fused`` belief (``select.fuse_views``; ``aggregate``, the
-  older margin-and-vote pooling, is logged only); ``grid`` is a 400. ``verdict.jev`` holds JEV's assessment, ``per_view`` each view's distribution and
-  SAM3 scores.
-- ``POST /name`` (selector jev_sam3; the approach belief's per-view naming) with the /verify body and
-  ``words?`` -> ``{ok, jev, gate, sam3_scores}``: JEV's naming distribution of the masked object over
-  ``words`` "approach" (default, HM3D words, ``jev.approach_opts``) or "gate" (``jev.name_opts``, then also the
-  frozen gate's signals ``JevGate.assess``; ``gate`` is null for "approach"); with ``"sam3": true`` also the SAM3 scores /verify_views would compute for this view
-  (over the body's ``vocabulary`` if given); ``"jev": false`` skips JEV (``jev`` and ``gate`` null).
+  JEV names each view and its frozen gate judges the mean distribution; unforced and unsure -> insufficient;
+  otherwise (``forced``, default true, or JEV sure) SAM3 over the views decides: correct iff the target has
+  the highest ``fused`` belief (``select.fuse_views``; ``aggregate`` is logged only); ``grid: true`` is a 400.
+  Fields of the older selectors (``sam3``, ``input_elevation``, ``crop_small``, ...) are ignored.
+- ``POST /name`` with the /verify body and ``words?`` -> ``{ok, jev, gate, sam3_scores}``: JEV's naming
+  distribution of the masked object over ``words`` "approach" (default, HM3D words, ``jev.approach_opts``) or
+  "gate" (``jev.name_opts``, then also the frozen gate's signals ``JevGate.assess``); with ``"sam3": true``
+  also the SAM3 scores /verify_views would compute for this view (over the body's ``vocabulary`` if given);
+  ``"jev": false`` skips JEV (``jev`` and ``gate`` null).
+- ``POST /detect`` {image, target, min_score?}: SAM3 instances of the target and its approach look-alikes.
 ``--log-dir`` holds the worker logs and ``requests.jsonl`` (one line per request).
 """
 import argparse
@@ -57,9 +47,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from perception import select
-from perception.client import D1_EVIDENCE, HOUSEHOLD, MULTIVIEW_MAX, MULTIVIEW_SAM3, QWEN_GATE, Verifier
-from perception.jev import JEV_DIR, JEV_GATE
-from perception.qwen import D1_GATE
+from perception.client import HOUSEHOLD, MULTIVIEW_MAX, WORKSPACE, Verifier
+from perception.jev import JEV_DIR, JEV_GATE, JevGate
 from perception.images import decode, encode
 
 PROTOCOL = 1
@@ -112,23 +101,18 @@ def parse_views_request(body):
         raise BadRequest("views must be a non-empty list")
     if len(views) > MULTIVIEW_MAX:
         raise BadRequest(f"{len(views)} views > {MULTIVIEW_MAX}")
-    sam3 = request.get("sam3", "fallback")
-    if sam3 not in MULTIVIEW_SAM3:
-        raise BadRequest(f"sam3 must be one of {MULTIVIEW_SAM3}")
     vocabulary = request.get("vocabulary")
     if vocabulary is not None and not (isinstance(vocabulary, list) and all(isinstance(v, str) for v in vocabulary)):
         raise BadRequest("vocabulary must be a list of strings")
-    images, masks, distances, elevations, keys, cached, cached_jev = [], [], [], [], [], {}, {}
+    images, masks, keys, cached, cached_jev = [], [], [], {}, {}
     for n, view in enumerate(views):
         if not isinstance(view, dict) or not view.get("image") or not view.get("mask"):
             raise BadRequest(f"view {n}: image and mask are required")
         try:
             image, mask = decode(view["image"]), decode(view["mask"], "L")
-            elevation = float(view.get("input_elevation", 0.0))
-            distance = None if view.get("range_m") is None else float(view["range_m"])
             key = (int(view["step"]), int(view["index"])) if "step" in view else (None, n)
         except Exception as error:
-            raise BadRequest(f"view {n}: bad image, mask, input_elevation, range_m, step or index: "
+            raise BadRequest(f"view {n}: bad image, mask, step or index: "
                              f"{type(error).__name__}: {error}")
         if image.size != VIEW_SIZE or mask.size != VIEW_SIZE:
             raise BadRequest(f"view {n}: image {image.size} and mask {mask.size} must be {VIEW_SIZE}")
@@ -146,27 +130,19 @@ def parse_views_request(body):
             if not (isinstance(jev, dict) and jev and all(isinstance(v, (int, float)) for v in jev.values())):
                 raise BadRequest(f"view {n}: jev must map JEV options to probabilities")
             cached_jev[key] = {str(c): float(v) for c, v in jev.items()}
-        images.append(image), masks.append(mask), distances.append(distance), elevations.append(elevation)
-        keys.append(key)
+        images.append(image), masks.append(mask), keys.append(key)
     try:
-        grid_view = int(request.get("grid_view", 0))
-        forced2_min = float(request.get("forced2_min", 0.5))
         forced = bool(request.get("forced", True))
     except (TypeError, ValueError) as error:
-        raise BadRequest(f"bad grid_view, forced2_min or forced: {error}")
+        raise BadRequest(f"bad forced: {error}")
     for gone in ("sam3_margin", "sam3_vote"):   # jev_sam3 decides with select.fuse_views since 2026-11-07
         if gone in request:
             raise BadRequest(f"{gone} was removed: selector jev_sam3 decides with the fused SAM3 belief")
-    if not 0 <= grid_view < len(views):
-        raise BadRequest(f"grid_view {grid_view} is not one of the {len(views)} views")
+    if request.get("grid"):
+        raise BadRequest("selector jev_sam3 has no SAM3D grid")
     return {"request_id": request.get("request_id"), "target": str(request["target"]), "images": images,
-            "masks": masks, "distances": distances, "input_elevations": elevations, "keys": keys,
-            "cached_scores": cached, "cached_jev": cached_jev, "vocabulary": vocabulary, "sam3": sam3, "grid": bool(request.get("grid")),
-            "grid_view": grid_view, "crop_small": bool(request.get("crop_small")),
-            "forced2": bool(request.get("forced2")), "forced2_min": forced2_min,
-            "sam3_shortcut": bool(request.get("sam3_shortcut")), "grid_scores": bool(request.get("grid_scores")),
+            "masks": masks, "keys": keys, "cached_scores": cached, "cached_jev": cached_jev, "vocabulary": vocabulary,
             "forced": forced}
-
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -199,12 +175,9 @@ class _Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             status, reply = 500, {"ok": False, "error": f"{type(error).__name__}: {error}"}
         else:
-            view = verdict.view.image if verdict.judged == "view" and verdict.view else verdict.grid
-            status, reply = 200, {"ok": True, "verdict": verdict.summary(),
-                                  "view_image": None if view is None else encode(view)}
+            status, reply = 200, {"ok": True, "verdict": verdict.summary(), "view_image": None}
             record.update(accepted=verdict.accepted, label=verdict.label, judged=verdict.judged,
-                          uncertainty=verdict.uncertainty, verdict_status=verdict.status, source=verdict.source,
-                          gate=verdict.gate, qwen=verdict.qwen, jev=verdict.jev)
+                          verdict_status=verdict.status, source=verdict.source, gate=verdict.gate, jev=verdict.jev)
         record.update(status=status, error=reply.get("error"), latency_s=round(time.time() - start, 3))
         self.server.log(record)
         self._reply(status, reply)
@@ -213,15 +186,8 @@ class _Handler(BaseHTTPRequestHandler):
         start, record = time.time(), {"request_id": None, "path": "/verify_views"}
         try:
             request = parse_views_request(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-            selector = self.server.verifier.selector
-            if selector not in ("d1", "jev_sam3"):
-                raise BadRequest(f"/verify_views needs selector d1 or jev_sam3, not {selector!r}")
-            if selector == "jev_sam3" and request["grid"]:
-                raise BadRequest(f"selector {selector} has no SAM3D grid")
             record.update(request_id=request.pop("request_id"), target=request["target"],
-                          n_views=len(request["images"]), keys=request["keys"], sam3=request["sam3"],
-                          grid=request["grid"], crop_small=request["crop_small"], forced2=request["forced2"],
-                          forced=request["forced"])
+                          n_views=len(request["images"]), keys=request["keys"], forced=request["forced"])
             verdict = self.server.verifier.verify_views(**request)
         except BadRequest as error:
             status, reply = 400, {"ok": False, "error": str(error)}
@@ -229,11 +195,9 @@ class _Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             status, reply = 500, {"ok": False, "error": f"{type(error).__name__}: {error}"}
         else:
-            status, reply = 200, {"ok": True, "verdict": verdict.summary(),
-                                  "grid_image": None if verdict.grid is None else encode(verdict.grid)}
+            status, reply = 200, {"ok": True, "verdict": verdict.summary(), "grid_image": None}
             record.update(verdict_status=verdict.status, source=verdict.source, accepted=verdict.accepted,
-                          aggregate=verdict.aggregate, fused=verdict.fused, qwen=verdict.qwen, grid_scores=verdict.grid_scores,
-                          jev=verdict.jev,
+                          aggregate=verdict.aggregate, fused=verdict.fused, jev=verdict.jev,
                           per_view=[{k: v[k] for k in ("step", "index", "label", "margin", "cached", "jev_cached", "probabilities",
                                                        "entropy", "contention", "score", "error") if k in v}
                                     for v in verdict.per_view])
@@ -242,7 +206,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._reply(status, reply)
 
     def _name(self):
-        """POST /name (selector jev_sam3; logging only, decides nothing): JEV's naming distribution of the
+        """POST /name (logging only, decides nothing): JEV's naming distribution of the
         masked object and the frozen gate's signals: {ok, jev: {probabilities, options, latency_s, n_tokens},
         gate: JevGate.assess}. Same body as /verify (input_elevation and vocabulary ignored)."""
         start, record = time.time(), {"request_id": None, "path": "/name"}
@@ -250,8 +214,6 @@ class _Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             request = parse_request(body)
             verifier = self.server.verifier
-            if verifier.jev is None:
-                raise BadRequest(f"/name needs selector jev_sam3, not {verifier.selector!r}")
             record.update(request_id=request["request_id"], target=request["target"])
             raw = json.loads(body)
             answer = gate = None
@@ -363,67 +325,21 @@ def serve(argv):
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8770)
     parser.add_argument("--gpu", type=int, default=0)
-    parser.add_argument("--selector", choices=select.SELECTORS, default="vqf")
-    parser.add_argument("--no-ensemble", action="store_true", help="turn the ensemble filter off")
-    parser.add_argument("--threshold", type=float, default=0.15, help="ensemble disagreement threshold")
-    parser.add_argument("--judge-input", action="store_true",
-                        help="the raw frame must also show the target (rejects before SAM3D)")
-    parser.add_argument("--view-when", choices=("always", "unsure"), default="always",
-                        help="with --judge-input: which raw accepts get a SAM3D view")
-    parser.add_argument("--unsure-margin", type=float, default=select.UNSURE_MARGIN)
-    parser.add_argument("--on-uncertain", choices=select.ON_UNCERTAIN, default="input")
-    parser.add_argument("--qwen-gate", help=f"frozen gate (default: qwen_grid {QWEN_GATE}, d1 {D1_GATE})")
-    parser.add_argument("--qwen-int8", action=argparse.BooleanOptionalAction,
-                        help="8-bit Qwen weights (default: on for d1, off for qwen_grid)")
-    parser.add_argument("--d1-evidence", choices=D1_EVIDENCE, default="grid",
-                        help="selector d1: Qwen sees the outlined frame plus the SAM3D grid, or the frame alone "
-                             "(input: SAM3D never starts)")
-    parser.add_argument("--d1-accept-min", type=float, default=None,
-                        help="selector d1: Qwen 'correct' needs p(correct) >= this, else insufficient (default: top answer)")
-    parser.add_argument("--lazy-workers", action="store_true",
-                        help="selector d1: start SAM3D/Qwen on the first insufficient request (default: at launch). "
-                             "That request then also waits for the models to load, so the planner's gate "
-                             "timeout must be well above the load time; runs use the eager default")
-    parser.add_argument("--stagger", action="store_true",
-                        help="selector d1: SAM3D and Qwen (bf16) take turns on the GPU, each kept on CPU "
-                             "between calls (fits next to another job; a few seconds per insufficient request)")
-    parser.add_argument("--multiview-grid", action="store_true",
-                        help="selector d1: start SAM3D for /verify_views with grid (close-range multi-view "
-                             "decision with the reconstruction), also with --d1-evidence input")
-    parser.add_argument("--jev-gate", help=f"selector jev_sam3: frozen gate (default {JEV_GATE})")
-    parser.add_argument("--jev-model", help=f"selector jev_sam3: pre-quantized JEV folder (default {JEV_DIR})")
+    parser.add_argument("--selector", choices=("jev_sam3",), default="jev_sam3", help="the only selector (kept for run scripts)")
+    parser.add_argument("--jev-gate", help=f"frozen JEV gate (default {JEV_GATE})")
+    parser.add_argument("--jev-model", help=f"pre-quantized JEV folder (default {JEV_DIR})")
     parser.add_argument("--vocabulary", nargs="+", default=list(HOUSEHOLD),
                         help="default vocabulary (a request may send its own)")
     parser.add_argument("--log-dir", type=Path, default=Path("outputs/perception_server"))
     args = parser.parse_args(argv)
 
     args.log_dir.mkdir(parents=True, exist_ok=True)
-    raw = args.selector in ("input", "naive", "qwen_grid", "d1", "jev_sam3")  # no ensemble filter, no judge_input
-    ensemble = not args.no_ensemble and not raw
-    settings = {"selector": args.selector, "ensemble": ensemble, "threshold": args.threshold if ensemble else None,
-                "on_uncertain": args.on_uncertain, "judge_input": args.judge_input and not raw,
-                "view_when": args.view_when, "unsure_margin": args.unsure_margin,
-                "vocabulary": args.vocabulary, "gpu": args.gpu}
-    if args.selector in ("qwen_grid", "d1"):
-        settings.update(qwen_gate=args.qwen_gate or (D1_GATE if args.selector == "d1" else QWEN_GATE),
-                        qwen_int8=args.selector == "d1" and not args.stagger if args.qwen_int8 is None
-                        else args.qwen_int8)
-    if args.selector == "d1":
-        settings.update(d1_evidence=args.d1_evidence, d1_accept_min=args.d1_accept_min, lazy_workers=args.lazy_workers, stagger=args.stagger,
-                        multiview=True, multiview_grid=args.multiview_grid)
-    if args.selector == "jev_sam3":  # no SAM3D grid
-        from perception.client import WORKSPACE
-        from perception.jev import JevGate
-        gate = args.jev_gate or JEV_GATE
-        settings.update(jev_gate=gate, jev_model=args.jev_model or JEV_DIR,
-                        jev_threshold=JevGate.load(WORKSPACE / gate).threshold, multiview=True, multiview_grid=False)
-    with Verifier(selector=args.selector, ensemble=ensemble, ensemble_threshold=args.threshold,
-                  on_uncertain=args.on_uncertain, vocabulary=args.vocabulary, gpu=args.gpu,
-                  judge_input=settings["judge_input"], view_when=args.view_when,
-                  unsure_margin=args.unsure_margin, qwen_gate=args.qwen_gate, qwen_int8=args.qwen_int8,
-                  d1_evidence=args.d1_evidence, d1_accept_min=args.d1_accept_min, lazy_workers=args.lazy_workers,
-                  stagger=args.stagger, multiview_grid=args.multiview_grid and args.selector == "d1",
-                  jev_gate=args.jev_gate, jev_model=args.jev_model, log_dir=args.log_dir) as verifier:
+    gate = args.jev_gate or JEV_GATE
+    settings = {"selector": "jev_sam3", "vocabulary": args.vocabulary, "gpu": args.gpu, "jev_gate": gate,
+                "jev_model": args.jev_model or JEV_DIR, "jev_threshold": JevGate.load(WORKSPACE / gate).threshold,
+                "multiview": True, "multiview_grid": False}
+    with Verifier(vocabulary=args.vocabulary, gpu=args.gpu, jev_gate=args.jev_gate, jev_model=args.jev_model,
+                  log_dir=args.log_dir) as verifier:
         server = VerifierServer(verifier, settings, args.host, args.port, args.log_dir)
         print(f"perception server on http://{args.host}:{server.server_port} {json.dumps(settings)}", flush=True)
         server.watch_workers()
@@ -450,19 +366,13 @@ def verify(argv):
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--mask", type=Path, required=True)
     parser.add_argument("--target", required=True)
-    parser.add_argument("--elevation", type=float, default=0.0,
-                        help="camera elevation in degrees, positive looking down")
-    parser.add_argument("--view-out", type=Path, help="save the judged SAM3D view here")
     parser.add_argument("--timeout", type=float, default=300.0)
     args = parser.parse_args(argv)
     payload = {"protocol": PROTOCOL, "request_id": f"cli-{int(time.time())}",
                "image": base64.b64encode(args.image.read_bytes()).decode("ascii"),
-               "mask": encode(args.mask, "L"), "target": args.target, "input_elevation": args.elevation}
+               "mask": encode(args.mask, "L"), "target": args.target}
     start = time.time()
     reply = _call(args.url, "/verify", payload, timeout=args.timeout)
-    if reply.get("view_image") and args.view_out:
-        decode(reply["view_image"]).save(args.view_out)
-    reply["view_image"] = bool(reply.get("view_image"))
     reply["latency_s"] = round(time.time() - start, 2)
     print(json.dumps(reply, indent=1))
 

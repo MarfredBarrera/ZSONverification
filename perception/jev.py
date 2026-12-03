@@ -1,6 +1,6 @@
 """JEV-27B-VL naming and its frozen uncertainty gate (selector ``jev_sam3``: JEV judges the uncertainty).
 
-One JEV ``choice`` call per frame on the outlined frame (``qwen.outlined``): "What is the
+One JEV ``choice`` call per frame on the outlined frame (``images.outlined``): "What is the
 object outlined in red?" over ``name_opts(target)`` (the target, its look-alikes
 ``CONFUSERS``, general ``FILLERS`` up to 15, sorted, then "something else"). During an approach the
 belief names over ``approach_opts(target)`` instead (the same recipe over SAM3's HM3D words). For chair
@@ -407,7 +407,7 @@ def dry_run(folder, target, path=JEV_DIR):
     from PIL import Image
     from transformers import AutoProcessor
 
-    from perception.qwen import outlined
+    from perception.images import outlined
     folder, path = Path(folder), Path(path)
     processor = AutoProcessor.from_pretrained(path)
     image = outlined(Image.open(folder / "input.jpg"), Image.open(folder / "mask.png"))

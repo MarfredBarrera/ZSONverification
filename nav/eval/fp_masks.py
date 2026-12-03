@@ -1,4 +1,4 @@
-"""Mask of the object the agent stopped at / accepted, on (or nearest to) the decision frame of every blind-key item.
+"""Mask of the object the agent stopped at / accepted, on (or nearest to) the decision frame of every item (items.tsv).
 
   python -m nav.eval.fp_masks index     outputs/fp_severity/masks/{index.tsv,png/<id>.png,coverage.tsv,missing.tsv}
   python -m nav.eval.fp_masks sheets    outputs/fp_severity/masks/check_<k>.jpg (24 random items seed 0 + all frame_offset != 0)
@@ -10,7 +10,8 @@ Sources (frame_offset = decision rgb index - rgb index the mask belongs to; rgb 
   vlfm_annot_at_decision / vlfm_annot_nearest_step   VLFM raw/ref: no mask is stored, so the planner's green contour in rgb_annot (diff to
                              rgb) is filled; with several contours the one whose area best matches the committed detection's semantic pixel count
   gate_accept                gate arms: the last accepted request's mask.png (or approach frame mask) beside the frame it was judged on
-  consensus_yolo             box only (outputs/fp_severity/consensus/all_scores.tsv) when no mask exists and that box is on the decision frame
+  eye_box                    by-eye box (boxes.tsv eye_box_norm) when it is on a nearer frame than any mask
+  consensus_yolo             YOLO box only (boxes.tsv) when no mask exists and that box is on the decision frame
 Nothing is imputed: an item with no source is listed with source=none."""
 import csv, glob, json, os, sys, collections
 import numpy as np
@@ -19,10 +20,8 @@ import cv2
 from nav.eval import fp_severity as fs
 from nav.eval.fp_severity import ROOT, rows
 
-fs.RUNS["hm3d_split1000"] = (fs.A + "hm3d_split1000/gate", "apexnav", "hm3d", "gate")
-OUT = ROOT + "/outputs/fp_severity/masks/"
-KEY = ROOT + "/outputs/fp_severity/blind_key.tsv"
-ALL = ROOT + "/outputs/fp_severity/consensus/all_scores.tsv"
+OUT = fs.OUT + "masks/"
+KEY, ALL = fs.OUT + "items.tsv", fs.OUT + "boxes.tsv"
 MATCH_M = 1.0      # max distance detection centroid <-> committed cluster centroid
 MAX_OFF = 12       # steps searched around the decision step
 ALIGN = 8.0        # max mean abs pixel diff between a gate view and the decision frame
@@ -122,7 +121,7 @@ def raw_mask(planner, rec, n, size):
 def gate_mask(planner, src, size):
     """gate arm: mask of the last accepted request + the image it was judged on (checked against the decision frame)."""
     d = src.split("/records/")[0] if "/records/" in src else src.split("/verification/")[0]
-    a = [r for r in map(json.loads, open(d + "/verification/decisions.jsonl")) if r.get("state") == 1][-1]
+    a = [r for r in map(json.loads, open(d + "/verification/decisions.jsonl")) if r.get("state") == 1 and r.get("policy") != "same_as_accepted"][-1]
     if a.get("approach") is None:
         vd = fs.accepted(d); img, mk = vd + "/input.jpg", vd + "/mask.png"
     else:
@@ -152,7 +151,7 @@ def build():
     os.makedirs(OUT + "png", exist_ok=True); out = []
     for r in rows(KEY):
         src = os.path.normpath(r["src"])
-        if r["arm"] != "gate":   # the key's frame predates the ApexNav index fix: use the current decision frame when it is stored
+        if r["arm"] != "gate":   # the item's frame predates the ApexNav index fix: use the current decision frame when it is stored
             try: src = os.path.normpath(fs.decision_frame(r["run"], int(r["episode"]))[0])
             except FileNotFoundError: pass
         size = Image.open(src).size

@@ -25,6 +25,12 @@ V = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "planne
 LEDGER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "outputs", "apexnav_online", "labels", "ledger.tsv")
 STOP = 4  # FINAL_RESULT.REACH_OBJECT
 CAUSES = ["S", "FS", "FR", "EXPL", "OTHER"]
+# --rule strict --detector sam3: FR split by whether the gate was asked; EXPL split by SAM3 on the re-rendered frames
+# (miss: SAM3 finds a true candidate the planner never had; glimpse: target visible, SAM3 finds none; unseen: never visible)
+SUBS = ["S", "FS", "FR-gate", "FR-drop", "EXPL-miss", "EXPL-glimpse", "EXPL-unseen", "OTHER"]
+PERCEPTION = ["FS", "FR-gate", "FR-drop", "EXPL-miss"]
+SAM3_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "outputs", "closer_sam3")
+TRACK_BUFFER = 30  # frames a lost track is kept before its candidate event ends (ByteTrack's default buffer)
 
 
 def jl(path):
@@ -58,8 +64,16 @@ def is_active(c):
     return v in (1, 2, 3) or (v == 0 and c.get("is_confident"))
 
 
-def analyse(d, E, cand="all", min_goal_px=0, merge_m=1.0):
-    """Return dict(cause, flags...) for one episode directory."""
+def det_true(det, goal_ids):
+    """A target-label detection whose mask is >= eta+ (0.25) goal-category pixels (CLOSER Eq. 6)."""
+    si = det.get("semantic_instances") or []
+    tot = sum(i["pixels"] for i in si)
+    return det["label_idx"] == 0 and tot > 0 and sum(i["pixels"] for i in si if str(i["id"]) in goal_ids) / tot >= 0.25
+
+
+def analyse(d, E, cand="all", min_goal_px=0, merge_m=1.0, events=None):
+    """Return dict(cause, flags...) for one episode directory. events (--rule closer): "planner" = candidate events
+    from the planner's own target detections, or the episode's nav.eval.closer_sam3 line (SAM3 as the detector)."""
     meta = {}
     sp = glob.glob(d + "/records/*/*/steps.jsonl")
     steps = jl(sp[0]) if sp else []
@@ -140,7 +154,7 @@ def analyse(d, E, cand="all", min_goal_px=0, merge_m=1.0):
     true_ids = [i for i, s in cl.items() if s["true"] and s["cand"]]
     active = {c["id"]: c for c in (last["object_fusion"]["clusters"] if last else []) if c["best_label"] == 0 and is_active(c)}
     keep = [cl[i]["last"]["centroid"] for i in true_ids if i in active or i == acc_cid]
-    pending = ended = 0
+    pending = ended = asked = 0
     for i in true_ids:
         if i == acc_cid:
             continue
@@ -148,9 +162,29 @@ def analyse(d, E, cand="all", min_goal_px=0, merge_m=1.0):
             pending += 1
         elif not any(math.dist(cl[i]["last"]["centroid"], k) <= merge_m for k in keep):
             ended += 1  # rejected by gate (verification -1), never confirmed, or lost: reject / abandon
+            asked += cl[i]["ever_ver"]
     true_detected = bool(true_ids) or (stopped and acc_true)
 
-    if E.get("success"):
+    if events is not None and not E.get("success"):
+        # CLOSER Sec. IV-A on candidate events: true = a detection with goal overlap p >= eta+ (0.25); an event ends when
+        # its track is lost for TRACK_BUFFER frames (abandoned) or the gate rejects it; one still tracked at the end is
+        # pending. Detector: the planner's own target detections, or SAM3 (closer_sam3)
+        if events == "planner":
+            t, n = [i for i, r in enumerate(steps) if any(det_true(x, goal_ids) for x in r["detections"])], len(steps)
+        else:
+            t, n = events["true"], events["n_frames"]
+        ended_event = any(b - a > TRACK_BUFFER for a, b in zip(t, t[1:])) or (t and t[-1] < n - 1 - TRACK_BUFFER)
+        rejected = any(x.get("status") == "wrong" and (x.get("ground_truth") or {}).get("goal_overlap_fraction", 0) >= 0.25
+                       for x in dec)
+        if stopped and acc_src != "gave_up" and not acc_true:
+            cause = "FS"
+        elif ended_event or rejected:
+            cause = "FR"
+        elif not t:
+            cause = "EXPL"
+        else:
+            cause = "OTHER"
+    elif E.get("success"):
         cause = "S"
     elif stopped and acc_src != "gave_up" and not acc_true:
         cause = "FS"
@@ -161,7 +195,7 @@ def analyse(d, E, cand="all", min_goal_px=0, merge_m=1.0):
     else:
         cause = "OTHER"
     return dict(cause=cause, stopped=int(stopped), acc_src=acc_src, acc_true=int(acc_true),
-                n_true=len(true_ids), n_ended=ended, n_pending=pending, gate=int(gate_type),
+                n_true=len(true_ids), n_ended=ended, n_asked=asked, n_pending=pending, gate=int(gate_type),
                 final_state=E.get("final_state"), steps=E.get("count_steps"), spl=E.get("spl", 0.0) or 0.0,
                 success=int(bool(E.get("success"))), result=E.get("result"), run=None)
 
@@ -184,11 +218,18 @@ def main():
     ap.add_argument("--root", default=V, help="runs root (default planners/ApexNav/videos; VLFM: planners/VLFM/outputs)")
     ap.add_argument("--min-goal-px", type=int, default=0, help="min summed goal pixels for a true cluster")
     ap.add_argument("--merge-m", type=float, default=1.0, help="dedupe radius for rejected clusters near a live true one")
+    ap.add_argument("--rule", choices=["strict", "closer"], default="strict",
+                    help="closer: CLOSER's attribution (Sec. IV-A) on candidate events (--detector): FS = the planner's "
+                         "STOP accepted a non-target; FR = a true candidate (p >= 0.25) rejected or abandoned; EXPL = no "
+                         "true candidate; OTHER = a true candidate pending at the end")
+    ap.add_argument("--detector", choices=["planner", "sam3"], default="planner",
+                    help="--rule closer candidate detector: the planner's own, or SAM3 on the re-rendered episode "
+                         "(outputs/closer_sam3/<run>.jsonl from nav.eval.closer_sam3; CLOSER's shared Grounded-SAM)")
     ap.add_argument("--success-m", type=float, help="success = STOP with Habitat distance_to_goal <= this (e.g. 1.0) instead of Habitat's own flag")
     a = ap.parse_args()
     root = a.root.rstrip('/') + '/'
     eps = [int(x) for x in open(a.episodes).read().split()]
-    R = {}
+    R, S3 = {}, {}
     for arm in a.arms:
         name, runs = arm.split("=", 1)
         R[name] = {}
@@ -196,10 +237,21 @@ def main():
             f = find_episode(runs.split("+"), ep, root)
             if f:
                 E = f[2] if a.success_m is None else dict(f[2], success=f[2].get("final_state") == STOP and f[2]["distance_to_goal"] <= a.success_m)
-                res = analyse(f[1], E, a.cand, a.min_goal_px, a.merge_m)
+                line = None
+                if a.detector == "sam3" and not E.get("success"):
+                    if f[0] not in S3:
+                        S3[f[0]] = {r["episode"]: r for r in jl(os.path.join(SAM3_DIR, f[0] + ".jsonl"))}
+                    line = S3[f[0]][ep]  # KeyError: run nav.eval.closer_sam3 on this failed episode first
+                s3 = (line or "planner") if a.rule == "closer" else None
+                res = analyse(f[1], E, a.cand, a.min_goal_px, a.merge_m, s3)
                 res["run"] = f[0]
+                res["sub"] = res["cause"]
+                if a.rule == "strict" and res["cause"] == "FR":
+                    res["sub"] = "FR-gate" if res["n_asked"] else "FR-drop"
+                if a.rule == "strict" and res["cause"] == "EXPL" and line is not None:
+                    res["sub"] = "EXPL-miss" if line["true"] else "EXPL-glimpse" if line["n_vis"] else "EXPL-unseen"
                 R[name][ep] = res
-    print(f"episodes file: {a.episodes} ({len(eps)} ids); cand={a.cand} min_goal_px={a.min_goal_px} merge_m={a.merge_m}")
+    print(f"episodes file: {a.episodes} ({len(eps)} ids); rule={a.rule} detector={a.detector} cand={a.cand} min_goal_px={a.min_goal_px} merge_m={a.merge_m}")
     print(f"{'arm':10s} {'n':>5s} {'S':>12s} {'FS':>11s} {'FR':>11s} {'Expl':>12s} {'Other':>11s} {'FS+FR':>12s} {'SPL':>6s}")
     for name, d in R.items():
         n = len(d)
@@ -209,6 +261,13 @@ def main():
         fsfr = c["FS"] + c["FR"]
         print(f"{name:10s} {n:5d} {p('S'):>12s} {p('FS'):>11s} {p('FR'):>11s} {p('EXPL'):>12s} {p('OTHER'):>11s} "
               f"{fsfr:4d} ({100 * fsfr / max(n, 1):4.1f}) {spl:6.1f}")
+    if a.rule == "strict" and a.detector == "sam3":
+        print(f"\nsub-causes (perception = FS + FR-gate + FR-drop + EXPL-miss; SAM3 is the reference detector)")
+        print(f"{'arm':10s} " + " ".join(f"{k:>12s}" for k in SUBS) + f" {'perception':>12s}")
+        for name, d in R.items():
+            n, c = len(d), Counter(r["sub"] for r in d.values())
+            q = lambda v: f"{v:4d} ({100 * v / max(n, 1):4.1f})"
+            print(f"{name:10s} " + " ".join(f"{q(c[k]):>12s}" for k in SUBS) + f" {q(sum(c[k] for k in PERCEPTION)):>12s}")
     names = list(R)
     for i in range(len(names)):
         for j in range(i + 1, len(names)):
@@ -229,8 +288,8 @@ def main():
             for c in CAUSES:
                 print(f"{c:6s}" + "".join(f"{cnt[(c, l)]:9d}" for l in labs))
     if a.per_episode:
-        cols = ["arm", "episode", "run", "cause", "success", "result", "final_state", "steps", "stopped", "acc_src",
-                "acc_true", "n_true", "n_ended", "n_pending", "gate", "spl"]
+        cols = ["arm", "episode", "run", "cause", "sub", "success", "result", "final_state", "steps", "stopped", "acc_src",
+                "acc_true", "n_true", "n_ended", "n_asked", "n_pending", "gate", "spl"]
         with open(a.per_episode, "w") as f:
             w = csv.writer(f, delimiter="\t")
             w.writerow(cols)

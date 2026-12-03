@@ -1,29 +1,33 @@
-"""False-stop severity from images: how obviously wrong is the object a planner stopped at?
+"""False-stop severity: how obviously wrong is the object a planner stopped at? Baseline vs +verifier false stops (ledger FS-perc).
 
-  python3 -m nav.eval.fp_severity sheets            one contact sheet per eye-labelled false stop (ledger label FS-perc)
-  sam3d-env sam3d python -m nav.eval.fp_severity score [--gpu N]   SigLIP scores -> OUT/scores.tsv
-
-LABELS.tsv (by eye from the sheets, never from the semantic sensor): run, episode, ..., true_name (other columns unused).
-Scored image = the full decision frame (decision_frame): raw arms the planner's commit to the object it stopped at,
-gate arms the view the last accept was judged on (clean rgb, no overlay).
-Scores per decision frame (SigLIP, prompt "a photo of a {}"); only rows still labelled FS-perc in the ledger:
-  margin   = s(frame, true_name) - s(frame, target): high = the object plainly is what it is (an obvious mistake),
-             <= 0 = it really looks like the target
-  p_target = softmax over {target, true_name} of the SigLIP logits
-  text_dist = 1 - cos(text(target), text(true_name)): category distance without the image"""
-import argparse, csv, glob, json, os, sys
+Pipeline (outputs in outputs/fp_severity/):
+  items.tsv             frozen item set: decision frames of the eye-labelled false stops + real-goal stops (kind ref)
+  boxes.tsv             frozen by-eye / YOLO boxes, used by fp_masks when no planner mask exists
+  python -m nav.eval.fp_masks index        stopped-object mask/box per item -> masks/index.tsv
+  python -m nav.eval.fp_siglip             SigLIP relevancy of the object crop -> siglip/scores.tsv
+  python -m nav.eval.fp_llm_judge make     blind images for the LLM judges (rubric nav/eval/fp_llm_rubric.md) -> llm_judge/
+  python -m nav.eval.fp_llm_judge analyze  judge agreement + tests -> llm_judge/scores.tsv
+  python -m nav.eval.fp_plot [lerf|lerf_t10|lerf_t50|rel_sem_sep] pooled figures -> figures/
+  python -m nav.eval.fp_brier              Brier of the stop decision from the system's own confidence -> brier/
+Automatic labels (no eye ledger): `python -m nav.eval.fp_severity auto APEX.tsv VLFM.tsv` (closer_attrib --per-episode of
+both planners' raw=<baseline run> gate=<verifier run>) writes auto/items.tsv: every FS episode, plus the reference stops
+that closer_attrib counts S; then run the pipeline with FP_OUT=outputs/fp_severity/auto/.
+(sam3d env in the dev container.) This module locates episode records and the decision frame."""
+import csv, glob, json, os
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 LEDGER = ROOT + "/outputs/apexnav_online/labels/ledger.tsv"
-OUT = ROOT + "/outputs/fp_severity/"
+OUT = os.environ.get("FP_OUT", ROOT + "/outputs/fp_severity/")
 A, V = ROOT + "/planners/ApexNav/videos/", ROOT + "/planners/VLFM/outputs/"
 # run -> (episode root, planner, dataset, arm)
 RUNS = {"hm3d_raw1000": (A + "hm3d_raw1000/baseline", "apexnav", "hm3d", "raw"),
+        "hm3d_split1000": (A + "hm3d_split1000/gate", "apexnav", "hm3d", "gate"),
         "ovon_raw200": (A + "ovon_raw200/baseline", "apexnav", "ovon", "raw"),
         "ovon_split200": (A + "ovon_split200/gate", "apexnav", "ovon", "gate"),
         "hm3d_rec_raw1000": (V + "hm3d_rec_raw1000/baseline", "vlfm", "hm3d", "raw"),
         "hm3d_rec_zson1000": (V + "hm3d_rec_zson1000/gate", "vlfm", "hm3d", "gate")}
-MODEL = "google/siglip-so400m-patch14-384"
+# planner -> (baseline run, verifier run) on the same 1000 HM3D episodes
+PL = {"apexnav": ("hm3d_raw1000", "hm3d_split1000"), "vlfm": ("hm3d_rec_raw1000", "hm3d_rec_zson1000")}
 
 
 def rows(path):
@@ -42,7 +46,7 @@ def accepted(d):
     """Last gate-accepted view (input.jpg, mask.png) of an episode, as in make_evidence.py mont."""
     acc = []
     for r in map(json.loads, open(d + "/verification/decisions.jsonl")):
-        if r.get("state") != 1: continue
+        if r.get("state") != 1 or r.get("policy") == "same_as_accepted": continue
         fs = [(int(p.rsplit("_s", 1)[1]), p) for p in glob.glob(f"{d}/verification/epi*_*/c{r['cluster']['id']}_s*")]
         fs = [x for x in fs if x[0] <= r["step"]]
         if fs: acc.append((r["step"], max(fs)[1]))
@@ -62,7 +66,8 @@ def decision_frame(run, ep):
         while t > 0 and fs[t - 1] != 0: t -= 1
         n = t + (RUNS[run][1] == "apexnav")   # list index t = steps.jsonl step t + 1; ApexNav rgb = step, VLFM rgb = step - 1
     else:
-        a = [r for r in map(json.loads, open(d + "/verification/decisions.jsonl")) if r.get("state") == 1][-1]
+        # a same_as_accepted accept reuses an earlier accept of the object: the frame is that accept's
+        a = [r for r in map(json.loads, open(d + "/verification/decisions.jsonl")) if r.get("state") == 1 and r.get("policy") != "same_as_accepted"][-1]
         if a.get("approach") is None:
             n = a["evidence"]["step"]
         else:
@@ -76,73 +81,31 @@ def decision_frame(run, ep):
     return f, n
 
 
-def false_stops():
-    return [r for r in rows(LEDGER) if r["label"] == "FS-perc" and r["run"] in RUNS]
-
-
-def sheets():
-    from PIL import Image, ImageDraw, ImageFilter
-    import numpy as np
-    os.makedirs(OUT + "sheets", exist_ok=True)
-    jobs = []
-    for r in false_stops():
-        run, ep = r["run"], r["episode"]
-        try: rec, d = record(run, ep)
-        except FileNotFoundError as e: print(e); continue
-        target = json.load(open(rec + "meta.json"))["target_label"]
-        fr = sorted(os.listdir(rec + "rgb"))[-8:]
-        W, H = 320, 240
-        gate = RUNS[run][3] == "gate"
-        S = Image.new("RGB", (4 * W, (3 if gate else 2) * (H + 18) + 22), "white"); dr = ImageDraw.Draw(S)
-        dr.text((3, 4), f"{run} ep{ep}  target={target}  (last 8 frames, final = bottom right)", fill="black")
-        for k, f in enumerate(fr):
-            x, y = W * (k % 4), 22 + (H + 18) * (k // 4)
-            dr.text((x + 3, y), f, fill="blue"); S.paste(Image.open(rec + "rgb/" + f).convert("RGB").resize((W, H)), (x, y + 16))
-        if gate:
-            a = accepted(d)
-            im = Image.open(a + "/input.jpg").convert("RGB"); mk = Image.open(a + "/mask.png").convert("L").resize(im.size)
-            edge = np.asarray(mk.filter(ImageFilter.FIND_EDGES).filter(ImageFilter.MaxFilter(5))) > 0
-            arr = np.asarray(im).copy(); arr[edge] = [255, 0, 0]
-            y = 22 + 2 * (H + 18)
-            dr.text((3, y), "accept: last gate-ACCEPTED view (red = accepted mask)", fill="red")
-            S.paste(Image.fromarray(arr).resize((W, H)), (0, y + 16))
-        S.save(f"{OUT}sheets/{run}__ep{ep}.jpg", quality=88)
-        jobs.append(dict(run=run, episode=ep, target=target, arm=RUNS[run][3], ledger_note=r["note"]))
-    with open(OUT + "jobs.tsv", "w") as fo:
-        w = csv.DictWriter(fo, list(jobs[0]), delimiter="\t", lineterminator="\n"); w.writeheader(); w.writerows(jobs)
-    print(len(jobs), "sheets in", OUT + "sheets")
-
-
-
-def score(gpu):
-    import torch
-    from PIL import Image
-    from transformers import AutoModel, AutoProcessor
-    dev = f"cuda:{gpu}" if gpu >= 0 else "cpu"
-    model = AutoModel.from_pretrained(MODEL).to(dev).eval(); proc = AutoProcessor.from_pretrained(MODEL)
-    jobs = {(j["run"], j["episode"]): j for j in rows(OUT + "jobs.tsv")}
-    fs = {(r["run"], r["episode"]) for r in false_stops()}
-    out = []
-    with torch.no_grad():
-        for r in rows(OUT + "labels.tsv"):
-            if (r["run"], r["episode"]) not in fs: print("not FS-perc in ledger, skipped:", r["run"], r["episode"]); continue
-            try: img = decision_frame(r["run"], r["episode"])[0]
-            except FileNotFoundError as e: print("no decision frame, skipped:", r["run"], r["episode"], e); continue
-            j = jobs[(r["run"], r["episode"])]; t, n = j["target"], r["true_name"]
-            x = proc(text=[f"a photo of a {t}", f"a photo of a {n}"], images=Image.open(img).convert("RGB"),
-                     padding="max_length", return_tensors="pt").to(dev)
-            o = model(**x); lg, txt = o.logits_per_image[0], o.text_embeds
-            _, planner, dataset, arm = RUNS[r["run"]]
-            out.append(dict(run=r["run"], episode=r["episode"], planner=planner, dataset=dataset, arm=arm, target=t, true_name=n,
-                            s_target=round(lg[0].item(), 3), s_true=round(lg[1].item(), 3), margin=round((lg[1] - lg[0]).item(), 3),
-                            p_target=round(lg.softmax(0)[0].item(), 3), text_dist=round(1 - (txt[0] @ txt[1]).item(), 3)))
-    with open(OUT + "scores.tsv", "w") as fo:
-        w = csv.DictWriter(fo, list(out[0]), delimiter="\t", lineterminator="\n"); w.writeheader(); w.writerows(out)
-    print(len(out), "scored ->", OUT + "scores.tsv")
+def auto_items(apex, vlfm):
+    """auto/items.tsv from closer_attrib per-episode TSVs: FS episodes whose decision frame is stored are items, eye items keep their id and frame."""
+    import random
+    base = ROOT + "/outputs/fp_severity/"
+    eye = rows(base + "items.tsv")
+    cause = {(PL[pl][r["arm"] == "gate"], r["episode"]): r["cause"] for pl, f in (("apexnav", apex), ("vlfm", vlfm)) for r in rows(f)}
+    old = {(r["run"], r["episode"], r["kind"]): r for r in eye}
+    out = [r for r in eye if r["kind"] == "ref" and cause[(r["run"], r["episode"])] == "S"]
+    rng = random.Random(20261129); used = {int(r["id"]) for r in eye}
+    for (run, ep), c in sorted(cause.items()):
+        if c != "FS": continue
+        r = old.get((run, ep, "item"))
+        if r is None:
+            try: src = decision_frame(run, int(ep))[0]
+            except FileNotFoundError as e: print("left out:", run, ep, e); continue
+            i = rng.choice([i for i in range(1000, 10000) if i not in used]); used.add(i)
+            r = {"id": i, "goal": json.loads(open(record(run, ep)[1] + "/episodes.jsonl").readline())["target_label"], "kind": "item",
+                 "planner": RUNS[run][1], "arm": RUNS[run][3], "run": run, "episode": ep, "src": src}
+        out.append(r)
+    os.makedirs(base + "auto", exist_ok=True)
+    with open(base + "auto/items.tsv", "w") as f:
+        w = csv.DictWriter(f, list(eye[0]), delimiter="\t", lineterminator="\n"); w.writeheader(); w.writerows(out)
+    print(len(out), "rows ->", base + "auto/items.tsv")
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["sheets", "score"])
-    ap.add_argument("--gpu", type=int, default=-1); ap.add_argument("--out", help="output folder (default outputs/fp_severity)")
-    a = ap.parse_args(); OUT = a.out.rstrip("/") + "/" if a.out else OUT
-    {"sheets": sheets, "score": lambda: score(a.gpu)}[a.cmd]()
+    import sys
+    {"auto": auto_items}[sys.argv[1]](*sys.argv[2:])

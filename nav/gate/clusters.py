@@ -33,5 +33,11 @@ class Clusters:
         self.counts[cid] += 1
         return cid
 
+    def request(self, cid: int, seq: int, **approach) -> dict:
+        """The VerificationRequest of cluster ``cid`` as a planner would send it (``approach``: a re-request's fields)."""
+        c = self.centroid(cid)
+        return {"seq": seq, "cluster_id": cid, "centroid_x": float(c[0]), "centroid_y": float(c[1]), "confidence": 0.0,
+                "observation_num": self.counts[cid], "expl_result": -1, "at_stop": False, **approach}
+
     def fusion(self) -> dict:
         return {"clusters": [{"id": i, "centroid": tuple(map(float, self.centroid(i)))} for i in range(len(self.sums))]}
