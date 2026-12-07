@@ -1,0 +1,53 @@
+# VLFM + habitat-sim 0.2.4 (conda, headless) on torch 2.0.1/cu118 (sm_89 capable;
+# the README's torch 1.12.1+cu113 has no L40S kernels). Multi-stage: the devel image
+# compiles GroundingDINO's CUDA ops, the runtime image only receives /opt/conda.
+FROM nvidia/cuda:11.8.0-cudnn8-devel-ubuntu22.04 AS build
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl bzip2 git build-essential \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C /usr/local bin/micromamba
+ENV MAMBA_ROOT_PREFIX=/opt/mamba PATH=/opt/conda/bin:$PATH
+RUN micromamba create -y -p /opt/conda -c aihabitat -c conda-forge \
+        python=3.9 habitat-sim=0.2.4=py3.9_headless_bullet* pip \
+ && micromamba clean -afy
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cu118
+RUN pip install --no-cache-dir torch==2.0.1 torchvision==0.15.2 --index-url ${TORCH_INDEX}
+# Habitat + VLFM requirements (pyproject minus its torch pin).
+RUN pip install --no-cache-dir "numpy==1.26.4" "setuptools<70" wheel \
+        habitat-lab==0.2.420230405 habitat-baselines==0.2.420230405 \
+        flask seaborn open3d "transformers==4.26.0" "timm==0.4.12" "opencv-python==4.5.5.64" \
+        git+https://github.com/naokiyokoyama/frontier_exploration.git \
+        git+https://github.com/ChaoningZhang/MobileSAM.git \
+        git+https://github.com/naokiyokoyama/depth_camera_filtering
+# salesforce-lavis: --no-deps (its unpinned spacy no longer solves on py3.9); the
+# remaining list is what `lavis.models` imports (see ApexNav/docker/requirements-vlm.txt).
+RUN pip install --no-cache-dir --no-deps salesforce-lavis==1.0.2 \
+ && pip install --no-cache-dir omegaconf einops fairscale==0.4.4 iopath pandas decord \
+        webdataset "spacy==3.7.5" pycocoevalcap pyyaml scipy tqdm requests
+# GroundingDINO at the README's commit, CUDA ops built for Ampere/Ada.
+RUN git clone https://github.com/IDEA-Research/GroundingDINO.git /opt/GroundingDINO \
+ && git -C /opt/GroundingDINO checkout eeba084341aaa454ce13cb32fa7fd9282fc73a67 \
+ && cd /opt/GroundingDINO \
+ && CUDA_HOME=/usr/local/cuda FORCE_CUDA=1 TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9" \
+    pip install --no-cache-dir --no-build-isolation . \
+ && rm -rf /opt/GroundingDINO/.git build
+RUN git clone https://github.com/WongKinYiu/yolov7.git /opt/yolov7 && rm -rf /opt/yolov7/.git
+RUN find /opt/conda -name '__pycache__' -prune -exec rm -rf {} + ; rm -rf /opt/conda/pkgs
+
+FROM ubuntu:22.04
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libegl1 libgl1 libopengl0 libglx0 libglib2.0-0 libgomp1 libx11-6 libsm6 libxext6 libxrender1 \
+        tmux git ffmpeg ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /opt/conda /opt/conda
+COPY --from=build /opt/GroundingDINO /opt/GroundingDINO
+COPY --from=build /opt/yolov7 /opt/yolov7
+ENV PATH=/opt/conda/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    NVIDIA_DRIVER_CAPABILITIES=all \
+    EGL_PLATFORM=surfaceless \
+    GROUNDING_DINO_CONFIG=/opt/GroundingDINO/groundingdino/config/GroundingDINO_SwinT_OGC.py \
+    VLFM_PYTHON=/opt/conda/bin/python
+WORKDIR /workspace/VLFM

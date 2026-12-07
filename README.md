@@ -14,7 +14,7 @@ gate that a planner calls before it may stop:
 
 `perception/` is the verifier (selector `jev_sam3`), `nav/` the planner-agnostic gate,
 approach and last-mile navigation (`nav/README.md` is the API a planner calls), and
-`planners/` the planners wired to it (ROS1 ApexNav in `planners/ApexNav_ros1{,_zson}`, VLFM as a submodule).
+`planners/` the planners wired to it (ROS1 ApexNav in `planners/ApexNav_ros1_zson`, VLFM in `planners/VLFM`).
 
 ## Setup
 
@@ -74,6 +74,6 @@ sam3d-env sam3d python -m nav.figures.fig_failures; sam3d-env sam3d python -m na
 - `perception/`: `Verifier`, model workers, decision rules, JEV gate, HTTP server.
   Tests: `sam3d-env core python -m unittest perception.test_perception`.
 - `nav/`: gate, approach, last mile, evaluation (`nav/eval`: outcome bins, eye SPL; `nav/figures`: paper figures). Tests: `PYTHONPATH=/workspace sam3d-env core python -m unittest discover -s nav -t .`.
-- `planners/`: ROS1 ApexNav baseline and + ActID worktree, VLFM (submodule). `docker/apexnav`: the apexnav container.
+- `planners/`: ROS1 ApexNav and VLFM with the ActID hooks (vendored from their forks). `docker/apexnav`: the apexnav container.
 
 Earlier studies (ROS2 ApexNav port, FP severity, StopWatch, SAM3D view selection) are in git history only.

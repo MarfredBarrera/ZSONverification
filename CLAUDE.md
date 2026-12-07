@@ -36,13 +36,13 @@ only; the 2026-12-07 cleanup deleted their runs. The unfinished MPPI open-decisi
   planner, episode collision map), `nav/eval` (outcome bins `apexnav_style`), `nav/figures` (paper figure scripts `fig_*`). `nav/README.md` is the API a planner adapter calls. Tests live next to
   the code: `python -m unittest discover -s nav -t .` (core env, `PYTHONPATH=/workspace`;
   `test_mppi_v15` takes ~1 min).
-- `planners/ApexNav_ros1` is upstream ROS1 ApexNav (SYSU-STAR, 049971b; the baseline run); `planners/ApexNav_ros1_zson`
-  is a git worktree of it (branch `after_abstract_submission`) with the gate: `habitat_evaluation.py`, `ros1_glue/`,
+- All code is tracked in this repo (one branch; no submodules). `planners/ApexNav_ros1_zson` is ROS1 ApexNav
+  (upstream SYSU-STAR/ApexNav 049971b, history on remote branch `apexnav-ros1-zson`) with the gate: `habitat_evaluation.py`, `ros1_glue/`,
   `run_ros1.sh` (`GATE=1`, `NAV_SPLIT`; `GATE=0` = baseline with records). Both run in the `apexnav` container
-  (`docker/apexnav`; its ROS1 conda envs live only in the running container, so never recreate it without
+  (`docker/apexnav`; `planners/ApexNav_ros1` is an untracked upstream clone, the baseline run's code; its ROS1 conda envs live only in the running container, so never recreate it without
   `docker commit`). `data` links to `/workspace/ApexNav/data` = NAS `/ICONAS/users/marfred/apexnav_data`.
   Run outputs go to `videos/<run>` (not tracked).
-- `planners/VLFM` (submodule, fork MarfredBarrera/vlfm; `vlfm/policy/zson_adapter.py`) runs in the `vlfm` image;
+- `planners/VLFM` (from fork MarfredBarrera/vlfm, upstream rai-opensource/vlfm; `vlfm/policy/zson_adapter.py`) runs in the `vlfm` image;
   outputs in `planners/VLFM/outputs/<run>`.
 - Two conda envs in the dev container: `core` (SAM3, the verifier) and `sam3d` (figures: OpenCV, matplotlib, scipy). Run with `sam3d-env <env> python -m ...` inside the `dev`
   container; the repo is mounted at `/workspace`.

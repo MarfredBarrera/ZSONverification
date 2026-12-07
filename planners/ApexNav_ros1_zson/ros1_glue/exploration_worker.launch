@@ -1,0 +1,15 @@
+<launch>
+  <!-- upstream exploration.launch, with a private LKH work dir per worker (upstream's tsp_dir is a shared package
+       folder and the solver writes fixed file names there). Later params override the include's. -->
+  <arg name="tsp_dir"/>
+  <arg name="verification_gate" default="false"/>
+  <arg name="verification_approach" default="false"/>
+  <arg name="gate_lockstep" default="false"/>
+  <include file="$(find exploration_manager)/launch/exploration.launch">
+    <arg name="verification_gate" value="$(arg verification_gate)"/>
+    <arg name="verification_approach" value="$(arg verification_approach)"/>
+    <arg name="gate_lockstep" value="$(arg gate_lockstep)"/>
+  </include>
+  <param name="exploration_node/exploration/tsp_dir" value="$(arg tsp_dir)" type="string"/>
+  <param name="tsp_solver/exploration/tsp_dir" value="$(arg tsp_dir)" type="string"/>
+</launch>

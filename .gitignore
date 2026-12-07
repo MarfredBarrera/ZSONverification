@@ -9,5 +9,4 @@ build-logs/
 visualization/
 weights/
 planners/ApexNav_ros1/
-planners/ApexNav_ros1_zson/
 planners/ApexNav/
