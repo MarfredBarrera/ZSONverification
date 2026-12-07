@@ -1,11 +1,11 @@
 """Paper figures: the approach's Dirichlet belief over JEV's names (nav.approach.decide.Belief), single column.
 
-  belief_update     a stack of the counted views -> alpha <- alpha + p_t -> Dir(alpha) on the simplex (top name,
+  belief_update     a stack of the counted views -> alpha <- alpha + p_v -> Dir(alpha) on the simplex (top name,
                     runner-up, other: merging names of a Dirichlet gives a Dirichlet with summed alphas)
   belief_threshold  x = theta_1st / (theta_1st + theta_2nd) ~ Beta(alpha_1st, alpha_2nd); P_cons = P(x > 1/2) is the
                     shaded area, against tau_beta, at the first view, the last view below it and the first above it
 
-    sam3d-env sam3d python -m nav.eval.fig_belief [approach dir] [--out outputs/figures/belief]
+    sam3d-env sam3d python -m nav.figures.fig_belief [approach dir] [--out outputs/figures/belief]
 """
 import argparse
 import json
@@ -65,7 +65,7 @@ def simplex(ax, a3, colors, names):
     ax.add_patch(plt.Polygon(V, fill=False, ec="k", lw=0.6))
     ax.scatter(V[:, 0], V[:, 1], s=14, c=list(colors), edgecolors="k", linewidths=0.4, zorder=5, clip_on=False)
     for v, nm, va in ((V[0], names[0], "top"), (V[1], names[1], "top"), (V[2], "other", "bottom")):
-        ax.text(v[0], v[1] + (-0.07 if va == "top" else 0.06), nm, fontsize=6, ha="center", va=va)
+        ax.text(v[0], v[1] + (-0.07 if va == "top" else 0.06), nm, fontsize=8, ha="center", va=va)
     ax.set_xlim(-0.1, 1.1)
     ax.set_ylim(-0.12, 0.95)
     ax.set_aspect("equal")
@@ -136,7 +136,7 @@ def fullres(adir, step, small):
 
 
 def update(adir, views, names, colors, alpha, out):
-    """The belief update: a stack of the views (first at the back, last in front) -> alpha += p_t -> Dir(alpha)."""
+    """The belief update: a stack of the views (first at the back, last in front) -> alpha += p_v -> Dir(alpha)."""
     W, H = 3.4, 1.15
     fig, axes, canvas = figure(W, H)
     step = 0.12
@@ -152,8 +152,8 @@ def update(adir, views, names, colors, alpha, out):
         for sp in ax.spines.values():
             sp.set_linewidth(0.6)
     arrow(canvas, 1.25, 1.95, 0.57)
-    canvas.text(1.6, 0.5, "$\\alpha \\leftarrow \\alpha + p_t$", fontsize=6.5, ha="center")
-    canvas.text(1.6, 0.7, "Dir($\\alpha$)", fontsize=6.5, ha="center")
+    canvas.text(1.6, 0.5, "$\\alpha \\leftarrow \\alpha + p_v$", fontsize=8.5, ha="center")
+    canvas.text(1.6, 0.7, "Dir($\\alpha$)", fontsize=8.5, ha="center")
     simplex(axes(2.1, 0.06, 0.95, 0.95), alpha, colors, names)
     save(fig, out)
 

@@ -4,13 +4,13 @@
   (view-aware MPPI <-> Dirichlet belief until P_cons >= tau_beta) -> SAM3 verdict -> accept: last-mile A* -> stop,
   reject: base planner resumes exploration
 
-    sam3d-env sam3d python -m nav.eval.fig_pipeline
+    sam3d-env sam3d python -m nav.figures.fig_pipeline
 """
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 
-from nav.eval.fig_mppi import MPPI_C, UNC, YES, arrow, box
+from nav.figures.fig_mppi import MPPI_C, UNC, YES, arrow, box
 
 OUT = Path("outputs/figures/pipeline")
 

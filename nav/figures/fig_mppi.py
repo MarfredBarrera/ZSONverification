@@ -6,7 +6,7 @@
              pose on the line to the object (window, size, completeness), and the cost terms over the distance. J is
              MppiV15.view_cost itself (empty voxel map: no occlusion), the terms are recomputed and checked against it.
 
-    sam3d-env sam3d python -m nav.eval.fig_mppi {loop,view_cost}
+    sam3d-env sam3d python -m nav.figures.fig_mppi {loop,view_cost}
 """
 import argparse
 import json

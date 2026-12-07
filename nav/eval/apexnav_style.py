@@ -11,8 +11,8 @@ record folder; VLFM: zson_record's port of it, which has no floor test and no st
   Stucking  ApexNav's STUCKING state (VLFM: ApexNav's stuck rule on its poses, vlfm_apexnav_style.stuck_fire)
   No frontier / Step out   the remaining endings (with or without the target passed on the way)
 SPL from Habitat. McNemar on success against the arm's baseline (same 1000 episodes).
---eye: S, FP and >1m from the eye ledger instead (S; FS-perc = FP; FS-nav, NAV = >1m: the right object, STOP > 1 m away);
-every other episode keeps its automatic ending bin (Other if that ending was a STOP), plus the FR count (gate false rejects,
+--eye: S and the false stops from the eye ledger instead: S; FP = FS-perc (STOP at a wrong object); >1m = FS-nav (STOP at the
+right object, > 1 m away). Every other episode (NAV: right object committed but never stopped, too) keeps its automatic ending bin (Other if that ending was a STOP), plus the FR count (gate false rejects,
 already inside the ending bins)."""
 import argparse, csv, glob, json, os, re
 from collections import Counter
@@ -26,11 +26,9 @@ P = ROOT + "/planners/"
 ARMS = [("ApexNav", "baseline", [P + "ApexNav_ros1/videos/hm3d_ros1_1000"]),
         ("ApexNav", "+ verification", [P + "ApexNav_ros1_zson/videos/hm3d_ros1_zson1000/gate"]),
         ("VLFM", "baseline", [P + "VLFM/outputs/hm3d_rec_raw1000/baseline"]),
-        ("VLFM", "+ verification", [P + "VLFM/outputs/hm3d_rec_zson1000/gate"]),
-        ("VLFM", "+ verification s1", [P + "VLFM/outputs/hm3d_rec_zson1000_s1/gate", P + "VLFM/outputs/hm3d_rec_zson1000_s1b/gate"]),
-        ("VLFM", "+ verification s2", [P + "VLFM/outputs/hm3d_rec_zson1000_s2/gate"])]
+        ("VLFM", "+ verification", [P + "VLFM/outputs/hm3d_rec_zson1000/gate"])]
 BINS = ["S", "FP", "No frontier", "Step out", "Stucking", "Other"]
-EYE = {"S": "S", "FS-perc": "FP", "FS-nav": ">1m", "NAV": ">1m"}
+EYE = {"S": "S", "FS-perc": "FP", "FS-nav": ">1m"}
 
 
 def run_name(d):
@@ -124,7 +122,7 @@ def main():
             for e in sorted(eps): f.write(f"{pl}\t{arm}\t{e}\t{eps[e][0]}\t{int(eps[e][1])}\t{eps[e][2]:.4f}\t" + "\t".join(map(str, eps[e][3:])) + "\n")
     with open(a.out + "/summary.tsv", "w") as f:
         w = csv.DictWriter(f, list(rows[0]), delimiter="\t", lineterminator="\n"); w.writeheader(); w.writerows(rows)
-    head = {"S": "Success", "FP": "False pos.", ">1m": "$>$1\\,m"}
+    head = {"S": "Success", "FP": "FS wrong obj.", ">1m": "FS $>$1\\,m"}
     cols = bins + ["SPL"] + (["FR"] if a.eye else [])
     tex = ["\\begin{tabular}{ll" + "r" * len(cols) + "}", "\\toprule",
            "Planner & Arm & " + " & ".join(head.get(b, b) for b in cols) + " \\\\", "\\midrule"]

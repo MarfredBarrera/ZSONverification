@@ -1,4 +1,6 @@
-# ZSONverification: verifying target detections in zero-shot ObjectNav
+# ZSONverification: ActID, active object identification for zero-shot ObjectNav
+
+Code for ActID (RSS 2027 extended abstract): it halves the false positive rate of ApexNav and VLFM on 1000 HM3Dv2 episodes.
 
 A zero-shot ObjectNav planner stops when it believes it sees the target; many of
 its failures are false stops at look-alikes. This repository adds a verification
@@ -12,7 +14,7 @@ gate that a planner calls before it may stop:
 
 `perception/` is the verifier (selector `jev_sam3`), `nav/` the planner-agnostic gate,
 approach and last-mile navigation (`nav/README.md` is the API a planner calls), and
-`planners/` the planners wired to it (ApexNav, VLFM, StopWatch; git submodules).
+`planners/` the planners wired to it (ROS1 ApexNav in `planners/ApexNav_ros1{,_zson}`, VLFM as a submodule).
 
 ## Setup
 
@@ -26,7 +28,7 @@ export HF_TOKEN=...                         # approved SAM3 model access
 
 For rootless Docker, add `-f compose.yaml -f compose.rootless.yaml` to Compose
 commands. The image has two conda envs: `core` (SAM3, the verifier) and `sam3d`
-(the FP-severity analysis: SigLIP, OpenCV); JEV runs in the qwen venv `/data/envs/qwen`.
+(figures: OpenCV, matplotlib); JEV runs in the qwen venv `/data/envs/qwen`.
 `sam3d-env <env> python ...` runs in one. JEV's weights: NAS `/ICONAS/users/marfred/models`,
 quantized once to `/data/models/JEV-27B-VL-int8` (`python -m perception.jev quantize`).
 
@@ -56,35 +58,22 @@ sam3d-env core python -m perception.server ping http://localhost:8772
 
 `GET /health`, `POST /verify`, `/verify_views`, `/name` (JEV naming for the approach belief)
 and `/detect` (SAM3 as the approach detector); see the `perception/server.py` docstring.
-Planner run scripts start it themselves (`planners/ApexNav/scripts/run_pool.sh`, host and
-port in `zson.env`). Check `nvidia-smi` and pick an idle GPU first.
+ApexNav runs: `docker exec apexnav bash /workspace/ZSONverification/planners/ApexNav_ros1_zson/run_ros1.sh GPU EPISODES W OUT`
+with `GATE=1` (see its header; the Verifier at `VERIFIER_URL`). Check `nvidia-smi` and pick an idle GPU first.
 
-## False-stop severity
-
-Are the false stops the verifier removes obvious, and the ones it lets through ambiguous?
-Scored on the decision frame of every eye-labelled false stop (baseline vs +verifier, ApexNav
-and VLFM, 1000 HM3D episodes) plus real-goal stops as reference; outputs in `outputs/fp_severity/`.
+## Paper numbers and figures
 
 ```bash
-sam3d-env sam3d python -m nav.eval.fp_masks index          # stopped-object mask/box per item
-CUDA_VISIBLE_DEVICES= sam3d-env sam3d python -m nav.eval.fp_siglip   # SigLIP relevancy of the object crop
-sam3d-env sam3d python -m nav.eval.fp_llm_judge make       # blind images for the LLM judges
-sam3d-env sam3d python -m nav.eval.fp_llm_judge analyze    # after the opus/sonnet ratings
-sam3d-env sam3d python -m nav.eval.fp_plot lerf            # pooled figures
+python3 -m nav.eval.apexnav_style          # outputs/apexnav_online/apexnav_style_auto/summary.tsv (Table I, Figs. 3, 6)
+python3 -m nav.eval.apexnav_style --eye    # eye-verified breakdown (labels/ledger.tsv)
+sam3d-env sam3d python -m nav.figures.fig_failures; sam3d-env sam3d python -m nav.figures.fig_failure_shift
 ```
-
-- **SigLIP relevancy** (`fp_siglip`): LERF-style relevancy of the goal on a crop around the stopped
-  object (`lerf`), and the goal's relative rank among ScanNet200 labels (`rel_sem_sep`).
-- **LLM judges** (`fp_llm_judge`, rubric `nav/eval/fp_llm_rubric.md`): Opus and Sonnet rate each
-  outlined object 1 (goal is there) to 5 (obvious mistake), blind to arm and planner.
 
 ## Code
 
 - `perception/`: `Verifier`, model workers, decision rules, JEV gate, HTTP server.
   Tests: `sam3d-env core python -m unittest perception.test_perception`.
-- `nav/`: gate, approach, last mile, evaluation (`nav/eval`: CLOSER-style attribution, tables,
-  eye SPL, FP severity). Tests: `PYTHONPATH=/workspace sam3d-env core python -m unittest discover -s nav -t .`.
-- `planners/`: ApexNav, VLFM, StopWatch glue (submodules).
+- `nav/`: gate, approach, last mile, evaluation (`nav/eval`: outcome bins, eye SPL; `nav/figures`: paper figures). Tests: `PYTHONPATH=/workspace sam3d-env core python -m unittest discover -s nav -t .`.
+- `planners/`: ROS1 ApexNav baseline and + ActID worktree, VLFM (submodule). `docker/apexnav`: the apexnav container.
 
-The SAM3D view-selection study, ViewActive and the Objaverse harness were removed on 2026-11-23
-(git history before that date; data in NAS `3DAwareVerification/archives/zson_cleanup_2026-11-23.tar`).
+Earlier studies (ROS2 ApexNav port, FP severity, StopWatch, SAM3D view selection) are in git history only.

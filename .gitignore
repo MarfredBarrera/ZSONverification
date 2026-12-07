@@ -8,3 +8,6 @@ build-logs/
 # Written into the cwd by Fast-SAM3D (fft/fft3d.py) on every reconstruction.
 visualization/
 weights/
+planners/ApexNav_ros1/
+planners/ApexNav_ros1_zson/
+planners/ApexNav/

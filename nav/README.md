@@ -4,8 +4,7 @@ Everything an ObjectNav planner needs to put the Verifier in its loop, with no R
 keeps its exploration and its own detector; this package decides **whether a candidate detection is the target**
 (accept / reject / defer), drives the **approach** to get a better view when the first one is insufficient, and
 optionally replaces the planner's motion toward an accepted target (**split navigation**). ApexNav is the first
-adapter (`planners/ApexNav`, `habitat_evaluation.py`); VLFM (`vlfm/policy/zson_adapter.py`) and StopWatch
-(`stopwatch/eval/zson.py`, gating the learned policy's grounding text) implement the same calls. Planners without object
+adapter (`planners/ApexNav_ros1_zson`, `habitat_evaluation.py`); VLFM (`vlfm/policy/zson_adapter.py`) implements the same calls. Planners without object
 clusters of their own use `nav/gate/clusters.py`; `client.detect` gives them SAM3 target masks.
 
 ```
@@ -14,7 +13,8 @@ nav/gate      client.py (HTTP to perception.server), evidence.py, gate.py (Verif
 nav/approach  mppi.py (MppiV15 + closer.py warm start), decide.py (belief + fused SAM3 verdict), size_opinion.py,
               local_nav.py, geom.py, scene.py
 nav/lastmile  split.py (SplitNav), medial.py (A* on the agent's state lattice), collision_map.py, body_map.py
-nav/eval      closer_attrib.py, nav_table.py (outcome scoring of run directories)
+nav/eval      apexnav_style.py (outcome bins of the paper runs), closer_attrib.py, eye_spl.py
+nav/figures   fig_* (paper figures; Figs. 1/2/4/5 were drawn from the deleted ROS2 runs, re-point before re-running)
 ```
 
 Requirements: numpy, scipy, cv2, torch (CPU) and, for the gate, the Verifier server (`python -m perception.server --selector
@@ -50,7 +50,7 @@ views (`decide.py`: JEV naming belief, new viewpoints only) until P(consistent) 
 nearest views (with the metric-size veto) accepts or rejects. No evidence is a deferral, never a verdict. After an accept the
 planner's own navigation (optionally split navigation) goes on to the object.
 
-## ApexNav wiring (`planners/ApexNav/habitat_evaluation.py`)
+## ApexNav wiring (`planners/ApexNav_ros1_zson/habitat_evaluation.py`)
 
 - `build_verification_gate`: one `VerificationGate` per run from the `verification:` config (`url: ${oc.env:VERIFIER_URL}`).
 - `execute_step`: `gate.observe` after every step with the planner's target detections; the reopened ids ride with the
@@ -61,8 +61,8 @@ planner's own navigation (optionally split navigation) goes on to the object.
 - `NAV_SPLIT=true`: `run_split` builds `target` from the `StepAction` (`target_accepted`, `target_cluster_id`, `target_x/y`,
   `final_state == SEARCH_OBJECT` with an object-search `expl_result`) and calls `SplitNav.act`; the episode collision map is fed in
   `execute_step`. Sliding must be off.
-- Runs: `planners/ApexNav/scripts/run_pool.sh` (arms `baseline`, `split`), outputs in `planners/ApexNav/videos/<run>`; score
-  with `python -m nav.eval.closer_attrib` / `nav.eval.nav_table`.
+- Runs: `planners/ApexNav_ros1_zson/run_ros1.sh` (`GATE=1`), outputs in `planners/ApexNav_ros1_zson/videos/<run>`; score
+  with `python -m nav.eval.apexnav_style`.
 
 ## Self-trigger arm (`SELF_TRIGGER=true`, `nav/gate/self_trigger.py`)
 
