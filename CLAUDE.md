@@ -37,7 +37,7 @@ only; the 2026-12-07 cleanup deleted their runs. The unfinished MPPI open-decisi
   the code: `python -m unittest discover -s nav -t .` (core env, `PYTHONPATH=/workspace`;
   `test_mppi_v15` takes ~1 min).
 - All code is tracked in this repo (one branch; no submodules). `planners/ApexNav_ros1_zson` is ROS1 ApexNav
-  (upstream SYSU-STAR/ApexNav 049971b, history on remote branch `apexnav-ros1-zson`) with the gate: `habitat_evaluation.py`, `ros1_glue/`,
+  (upstream SYSU-STAR/ApexNav 049971b; gate commit history in the local branch after_abstract_submission of planners/ApexNav_ros1) with the gate: `habitat_evaluation.py`, `ros1_glue/`,
   `run_ros1.sh` (`GATE=1`, `NAV_SPLIT`; `GATE=0` = baseline with records). Both run in the `apexnav` container
   (`docker/apexnav`; `planners/ApexNav_ros1` is an untracked upstream clone, the baseline run's code; its ROS1 conda envs live only in the running container, so never recreate it without
   `docker commit`). `data` links to `/workspace/ApexNav/data` = NAS `/ICONAS/users/marfred/apexnav_data`.
