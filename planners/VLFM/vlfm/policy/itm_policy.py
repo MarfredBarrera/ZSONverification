@@ -7,7 +7,6 @@ import cv2
 import numpy as np
 from torch import Tensor
 
-from vlfm.mapping.frontier_map import FrontierMap
 from vlfm.mapping.value_map import ValueMap
 from vlfm.policy.base_objectnav_policy import BaseObjectNavPolicy
 from vlfm.policy.utils.acyclic_enforcer import AcyclicEnforcer
@@ -216,37 +215,6 @@ class BaseITMPolicy(BaseObjectNavPolicy):
         raise NotImplementedError
 
 
-class ITMPolicy(BaseITMPolicy):
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._frontier_map: FrontierMap = FrontierMap()
-
-    def act(
-        self,
-        observations: Dict,
-        rnn_hidden_states: Any,
-        prev_actions: Any,
-        masks: Tensor,
-        deterministic: bool = False,
-    ) -> Tuple[Tensor, Tensor]:
-        self._pre_step(observations, masks)
-        if self._visualize:
-            self._update_value_map()
-        return super().act(observations, rnn_hidden_states, prev_actions, masks, deterministic)
-
-    def _reset(self) -> None:
-        super()._reset()
-        self._frontier_map.reset()
-
-    def _sort_frontiers_by_value(
-        self, observations: "TensorDict", frontiers: np.ndarray
-    ) -> Tuple[np.ndarray, List[float]]:
-        rgb = self._observations_cache["object_map_rgbd"][0][0]
-        text = self._text_prompt.replace("target_object", self._target_object)
-        self._frontier_map.update(frontiers, rgb, text)  # type: ignore
-        return self._frontier_map.sort_waypoints()
-
-
 class ITMPolicyV2(BaseITMPolicy):
     def act(
         self,
@@ -265,52 +233,3 @@ class ITMPolicyV2(BaseITMPolicy):
     ) -> Tuple[np.ndarray, List[float]]:
         sorted_frontiers, sorted_values = self._value_map.sort_waypoints(frontiers, 0.5)
         return sorted_frontiers, sorted_values
-
-
-class ITMPolicyV3(ITMPolicyV2):
-    def __init__(self, exploration_thresh: float, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._exploration_thresh = exploration_thresh
-
-        def visualize_value_map(arr: np.ndarray) -> np.ndarray:
-            # Get the values in the first channel
-            first_channel = arr[:, :, 0]
-            # Get the max values across the two channels
-            max_values = np.max(arr, axis=2)
-            # Create a boolean mask where the first channel is above the threshold
-            mask = first_channel > exploration_thresh
-            # Use the mask to select from the first channel or max values
-            result = np.where(mask, first_channel, max_values)
-
-            return result
-
-        self._vis_reduce_fn = visualize_value_map  # type: ignore
-
-    def _sort_frontiers_by_value(
-        self, observations: "TensorDict", frontiers: np.ndarray
-    ) -> Tuple[np.ndarray, List[float]]:
-        sorted_frontiers, sorted_values = self._value_map.sort_waypoints(frontiers, 0.5, reduce_fn=self._reduce_values)
-
-        return sorted_frontiers, sorted_values
-
-    def _reduce_values(self, values: List[Tuple[float, float]]) -> List[float]:
-        """
-        Reduce the values to a single value per frontier
-
-        Args:
-            values: A list of tuples of the form (target_value, exploration_value). If
-                the highest target_value of all the value tuples is below the threshold,
-                then we return the second element (exploration_value) of each tuple.
-                Otherwise, we return the first element (target_value) of each tuple.
-
-        Returns:
-            A list of values, one per frontier.
-        """
-        target_values = [v[0] for v in values]
-        max_target_value = max(target_values)
-
-        if max_target_value < self._exploration_thresh:
-            explore_values = [v[1] for v in values]
-            return explore_values
-        else:
-            return [v[0] for v in values]

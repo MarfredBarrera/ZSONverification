@@ -1,11 +1,5 @@
-"""View-aware MPPI approach planner (mppi_v15; Stage B 99/104, second subset 103/120; self-contained: RGB-D, odometry
-and the object mask only, no navmesh). Receding-horizon sampling over the robot's own action set (move_forward 0.25 m,
-turn 30 deg, stay; no strafe, no tilt), rolled out on the self-built occupancy grid (local_nav) with the object's view
-cost from the fused depth cloud (plus geometric phantoms where a frame cuts the object) in a 3D voxel map of the own
-depth hits. The naive approach (closer.Closer driven by local_nav.LocalController) is the warm start and, far out, the
-guide. ``MppiV15().reset(ctx); action = MppiV15().act(Observation)`` -> "move_forward" / "turn_left" / "turn_right"
-or None (stop: no rollout beats staying here).
-"""
+"""View-aware MPPI approach planner on the agent's own RGB-D, odometry and object mask: ``reset(ctx)``, then
+``act(Observation)`` -> "move_forward" / "turn_left" / "turn_right" or None (stop)."""
 import math
 import os
 
@@ -20,9 +14,7 @@ IMG_AREA = float(S.WIDTH * S.HEIGHT)
 
 
 class VoxelMap:
-    """3D occupancy of the robot's own depth hits (10 cm voxels, 0-2.4 m above the floor), object pixels excluded.
-    A voxel is occupied after >= 2 hits. Unlike the 2.5D max-height map it keeps overhangs (ceilings, lintels,
-    table tops) from hiding what is under them."""
+    """3D occupancy of the agent's depth hits (10 cm voxels, 0-2.4 m above the floor), object pixels excluded."""
     CELL, NZ = 0.10, 24
 
     def __init__(self, center_xz, floor_y, half=8.0):
@@ -63,89 +55,39 @@ def _tukey(x, a):
 
 
 class MppiV15:
-    """View-aware MPPI approach planner (2026-11-09; Stage B 99/104, second subset 103/120). One cost, minimized over
-    action rollouts; no phases and no triggers.
-
-    Terms
-    - rollout: an action sequence of horizon H on the lattice (F 0.25 m, L / R 30 deg, S stay; S is absorbing),
-      simulated on the agent's own occupancy grid to poses p_0 .. p_H (p_0 the current pose).
-    - warm-start trajectory: the rollout of the naive approach behaviour (closer.Closer + LocalController: drive
-      to a fit distance and face the object), recomputed every step; its goal pose g is also a proposal.
-    - view quality of a pose, J(p) = sat(size) * completeness^KAPPA * centeredness, with view cost c(p) = -log J(p):
-      * object model: the fused cloud voxel-thinned (one point per 5 cm voxel, area a each) plus phantom points over
-        extents a frame cut and no frame has shown since (top / bottom / sides, sized by the category priors
-        closer.PRIORS, mass proportional to the missing extent);
-      * completeness: sum a * o * w / sum a, the fraction of the object's area projected inside a Tukey window
-        (w = 1 in the central 1 - 2 WIN of each image axis) and unoccluded (o: ray through the own voxel map);
-      * size: in-window projected area / image area, saturated as size / (size + S0);
-      * centeredness: 1 within 15 deg of the object's bearing, Gaussian falloff (10 deg) beyond.
-      Moving in raises size and lowers completeness; the minimum is the largest view that keeps the whole object.
-
-    Cost of a rollout (to minimize). For stopping at step t,
-        cost_t = sum_{s<t} q_s R_s c(p_s) + R_t c(p_t) + C_ACT t,
-      where q_s = P_COMMIT for a usable frame (facing within FACE_DEG and visible) and 0 otherwise (q_0 = 0, the
-      current frame is already seen) and R_s = prod_{r<s} (1 - q_r) is the probability that no decision was made
-      before s: the expected view cost of the frame the decision flow commits on (P_COMMIT 0.3, measured: the flow
-      committed at 33 % of first admitted frames, 22 % of all). Then
-        cost = min_t cost_t + C_BUMP bumps + w W_REF track,
-      track = mean_s (|p_s - p^ws_s|^2 / SIG_P^2 + wrap(yaw_s - yaw^ws_s)^2 / SIG_Y^2) against the warm-start
-      trajectory, w = clip(|g - p_0| / D_BLEND, 0, 1) and non-increasing over the episode (it guides the far-out
-      approach; a deliberate back-off for the view never hands control back to it). t* = argmin_t cost_t.
-
-    Optimizer (Biased-MPPI, Trevisan & Alonso-Mora 2024): K rollouts per iteration, ITERS iterations, half perturbed
-    around warm starts (keep each action with 1 - EPS), half from the softmax-updated per-step action distribution
-    (weights exp(-(cost - min cost) / LAMBDA)). Warm starts: path-following rollouts to ring proposals (bearings every
-    15 deg, RADII beyond the near face, reachable and faceable within H; both turn directions; the 2 N_PROP with the
-    lowest cost of 3 N_PROP), the warm-start trajectory and its goal g, the previous rollout shifted (preferred unless
-    beaten by DELTA), stay, and turn-to-face.
-    Execution: the first action of the lowest-cost rollout; stop when staying costs less than DELTA_eff more than it
-    (turning to face first if needed). Uncertainty-aware stop (2026-11-09): an extra action for a better view is worth
-    more while the verdict is open (value of information ~ 1 - p), so DELTA_eff = DELTA (1 - P_STAR) / (1 - p),
-    clipped to [0.2, 3] DELTA, with p = the decision belief's P(consistent) (obs.meta["p_consistent"], given by
-    nav.gate.approach.LiveApproach; 0 before any counted frame); DELTA at p = P_STAR. Without the key (the
-    offline harness run.py) DELTA_eff = DELTA. The previous-rollout hysteresis in plan() keeps DELTA."""
-    name = "mppi_v15"
+    """Biased MPPI over action rollouts, minimising the expected view cost -log J of the object from the rollout's poses."""
     H, K, ITERS, EPS = 16, 256, 3, 0.15
     KAPPA, WIN, TOP_PAD, SIDE_PAD, EDGE, SEEN_PAD = 2.0, 0.1, 0.2, 0.2, 4, 0.15
     LOOK, S0 = 0.4, 0.05
     N_POINTS, N_PROP, RADII = 400, 6, (0.5, 0.8, 1.1, 1.5, 2.0, 2.6)
     P_COMMIT, DELTA, C_ACT = 0.3, 0.1, 0.02
-    P_STAR = 0.8                     # nav.approach.decide.DEFAULTS["P_STAR"], the decision flow's commit threshold: DELTA_eff = DELTA there
-    C_MAX = -math.log(1.5e-3)        # a pose whose view cost exceeds this is not a usable frame
+    P_STAR = 0.8
+    C_MAX = -math.log(1.5e-3)
     LAMBDA, C_BUMP = 0.15, 1.0
     PRIOR = np.array([0.5, 0.25, 0.25])
     FACE_DEG = 20.0
     STAY = 3
-    W_REF, SIG_P, SIG_Y, D_BLEND = 1.0, 0.25, math.radians(30.0), 1.5   # the warm-start trajectory's tracking cost
-    # Clearance term: + CLEAR_W * mean_t max(0, CLEAR_D - d_t) / CLEAR_D over the rollout's poses, d_t = distance from pose t
-    # to the nearest cell of the INFLATED blocked region (the same quantity as ApexNav's ESDF, measured from the
-    # 0.18 m-inflated occupancy; free poses therefore have d >= ~0.1 m). Scale: the view cost c = -log J spans ~0..6.5 and
-    # differences between rollouts are O(0.1-1) (LAMBDA 0.15), a bump costs C_BUMP = 1; a rollout that hugs the inflated
-    # edge for its whole length (d ~ 0.1 -> penalty 0.67) therefore costs about CLEAR_W x 0.67.
+    W_REF, SIG_P, SIG_Y, D_BLEND = 1.0, 0.25, math.radians(30.0), 1.5
     CLEAR_W, CLEAR_D = 1.0, 0.3
 
-    def reset(self, ctx):
+    def reset(self, sim):
         from nav.approach.closer import Closer
-        self.prev = None          # (position, yaw, action) of the last call: bump detection
-        self.last = None
-        self.rng = np.random.default_rng(int(os.environ.get("SEED") or 0))  # SEED: the evaluation seed (default 0 = the split2 runs)
+        self.prev = None
+        self.rng = np.random.default_rng(int(os.environ.get("SEED") or 0))
         self.done = False
         self.vox = None
         self.top_seen, self.bot_seen, self.top_cut, self.bot_cut = False, False, False, False
         self.side_ph, self.prev_rollout, self._w_cap = None, None, 1.0
         import torch
         self.dev = torch.device("cpu")
-        self.closer = Closer()    # the warm start: closer's drive, steered by local_nav.LocalController
-        self.closer.reset(ctx)
-        self.sim, self.ctrl = ctx.get("sim"), None
+        self.closer = Closer()
+        self.closer.reset()
+        self.sim, self.ctrl = sim, None
         self.c_arrived, self.c_idle, self.c_skips, self.c_done = False, 0, 0, False
 
 
     def cut_flags(self, obs):
-        """Sticky vertical-extent flags from facing frames (>= 400 mask px, <= 35 deg off): an extent is cut when the
-        mask touches that image border (EDGE px band), and seen once a frame's border at the object's depth clears the
-        cloud's extreme by SEEN_PAD (the tracked mask grows into new object pixels, so a taller object would have
-        shown up there)."""
+        """Sticky top / bottom flags: the mask touches that image border (cut), or the frame border clears the cloud (seen)."""
         mask = np.asarray(obs.mask, bool)
         cloud = np.asarray(obs.cloud)
         if mask.sum() < 400 or len(cloud) < 10:
@@ -167,16 +109,16 @@ class MppiV15:
             self.bot_seen = True
 
     def act(self, obs):
-        """Recompute the warm-start trajectory and its weight, then plan."""
+        """The next action name, or None to stop."""
         self._w, self._ws_seq, self._ws_poses, self._ws_goal = 0.0, None, None, None
         self.cut_flags(obs)
         cloud = np.asarray(obs.cloud)
-        if len(cloud) and hasattr(obs.pathfinder, "lmap") and not self.done:
+        if len(cloud) and not self.done:
             here = np.asarray(obs.position)[[0, 2]].astype(float)
             center = G.ObjectModel(cloud, obs.floor_y).center
             H = max(1, min(self.H, obs.remaining))
             try:
-                seq, g = self.reference(obs, here, center, H)   # naive approach: next action + descent to g
+                seq, g = self.reference(obs, here, center, H)
             except Exception:
                 seq, g = None, None
             if seq is not None and not (seq == self.STAY).all() and g is not None and np.isfinite(g).all():
@@ -196,12 +138,12 @@ class MppiV15:
         if n_vox > self.N_POINTS:
             pts = pts[self.rng.choice(n_vox, self.N_POINTS, replace=False)]
         area = 0.0025 * n_vox / len(pts)
-        prior_h, prior_w = prior_hw(obs.meta or {})
+        prior_h, prior_w = prior_hw(obs.meta)
         h = pts[:, 1] - obs.floor_y
         z_lo, z_hi = float(h.min()), float(h.max())
         hv = max(z_hi - z_lo, 0.1)
         here = np.asarray(obs.position)[[0, 2]]
-        extra, info = [], {}
+        extra = []
         n = len(pts)
         if self.top_cut and not self.top_seen:
             top = max(z_hi + self.TOP_PAD, z_lo + prior_h)
@@ -210,7 +152,6 @@ class MppiV15:
             if m and len(rim):
                 foot = rim[self.rng.integers(0, len(rim), m)]
                 extra.append(np.stack([foot[:, 0], obs.floor_y + self.rng.uniform(z_hi, top, m), foot[:, 2]], 1))
-                info["top"] = round(top, 2)
         if self.bot_cut and not self.bot_seen and z_lo > 0.1:
             bot = max(0.02, min(z_lo - self.TOP_PAD, z_hi - prior_h))
             m = int(min(2 * n, n * (z_lo - bot) / hv))
@@ -218,15 +159,13 @@ class MppiV15:
             if m > 0 and len(rim):
                 foot = rim[self.rng.integers(0, len(rim), m)]
                 extra.append(np.stack([foot[:, 0], obs.floor_y + self.rng.uniform(bot, z_lo, m), foot[:, 2]], 1))
-                info["bot"] = round(bot, 2)
-        if mask.sum() >= 200:   # side cuts of this frame (kept while the object is out of view)
+        if mask.sum() >= 200:
             right = np.array([math.cos(obs.yaw), -math.sin(obs.yaw)])
             proj = (pts[:, [0, 2]] - here) @ right
             wv = max(float(proj.max() - proj.min()), 0.1)
             miss = max(self.SIDE_PAD, prior_w - wv)
             side = []
-            for sign, edge, cols, side_name in ((-1, proj.min(), slice(0, self.EDGE), "left"),
-                                                (1, proj.max(), slice(-self.EDGE, None), "right")):
+            for sign, edge, cols in ((-1, proj.min(), slice(0, self.EDGE)), (1, proj.max(), slice(-self.EDGE, None))):
                 if mask[:, cols].any():
                     rim = pts[np.abs(proj - edge) < 0.08]
                     m = int(min(n, n * miss / wv))
@@ -239,9 +178,8 @@ class MppiV15:
             self.side_ph = np.concatenate(side) if side else None
         if self.side_ph is not None:
             extra.append(self.side_ph)
-            info["side"] = len(self.side_ph)
         allp = np.concatenate([pts] + extra) if extra else pts
-        return allp, np.full(len(allp), area), info
+        return allp, np.full(len(allp), area)
 
     def _prepare(self, obs, pts, wts, center, obj):
         import torch
@@ -252,7 +190,7 @@ class MppiV15:
         self.vcache, self.cache = {}, {}
 
     def _vis(self, cams):
-        """(Q, P) float: the ray camera -> point crosses no occupied voxel."""
+        """(Q, P) float: 1 where the ray camera -> point crosses no occupied voxel."""
         import torch
         vox, P = self.vox, self.t_pts
         out = []
@@ -276,7 +214,7 @@ class MppiV15:
         return torch.cat(out)
 
     def view_cost(self, poses):
-        """View cost c = -log J for poses (M, 3) (x, z, yaw), numpy in and out (torch-batched)."""
+        """View cost -log J for poses (M, 3) (x, z, yaw)."""
         import torch
         if not len(poses):
             return np.zeros(0)
@@ -287,7 +225,7 @@ class MppiV15:
             vis = self._vis(cams)
             for k, v in zip(new, vis):
                 self.vcache[k] = v
-        vis = torch.stack([self.vcache[k] for k in pk])                        # (M, P)
+        vis = torch.stack([self.vcache[k] for k in pk])
         ps = torch.as_tensor(poses, dtype=torch.float32, device=self.dev)
         cam, yaw = ps[:, :2], ps[:, 2]
         f = torch.stack([-torch.sin(yaw), -torch.cos(yaw)], 1)
@@ -328,14 +266,14 @@ class MppiV15:
         off = np.abs((bearing - poses[..., 2] + np.pi) % (2 * np.pi) - np.pi)
         usable = (off <= math.radians(self.FACE_DEG)) & (c < self.C_MAX)
         q = usable.astype(float) * self.P_COMMIT
-        q[:, 0] = 0.0                                                       # the current frame is already seen
-        R = np.cumprod(np.c_[np.ones((K, 1)), 1.0 - q[:, :-1]], axis=1)       # P(no decision before t)
-        A = np.c_[np.zeros((K, 1)), np.cumsum((q * R * c)[:, :-1], axis=1)]   # expected cost of earlier decisions
+        q[:, 0] = 0.0
+        R = np.cumprod(np.c_[np.ones((K, 1)), 1.0 - q[:, :-1]], axis=1)
+        A = np.c_[np.zeros((K, 1)), np.cumsum((q * R * c)[:, :-1], axis=1)]
         cost_t = A + R * c + self.C_ACT * np.arange(T)[None]
         tstar = cost_t.argmin(1)
         cost = cost_t.min(1) + self.C_BUMP * bumps
         cost = cost + self.clearance_penalty(poses, pf)
-        if self._w > 0 and self._ws_poses is not None:   # tracking the warm-start trajectory, weighted far out
+        if self._w > 0 and self._ws_poses is not None:
             wp = self._ws_poses
             n = min(T, len(wp))
             dp = ((poses[:, 1:n, :2] - wp[None, 1:n, :2]) ** 2).sum(-1) / self.SIG_P ** 2
@@ -344,7 +282,7 @@ class MppiV15:
         return cost, tstar, c, poses
 
     def clearance_penalty(self, poses, pf):
-        """CLEAR_W x (K,) mean over steps of max(0, CLEAR_D - d)/CLEAR_D at the poses (K, T, 3); d from the inflated blocked cells."""
+        """Mean over steps of the clearance shortfall max(0, CLEAR_D - d) / CLEAR_D, weighted by CLEAR_W."""
         from scipy.ndimage import distance_transform_edt
         lm = pf.lmap
         blocked = ~np.isfinite(pf.cost)
@@ -356,8 +294,7 @@ class MppiV15:
         return self.CLEAR_W * np.maximum(0.0, self.CLEAR_D - d).mean(1) / self.CLEAR_D
 
     def proposals(self, obs, here, center, pts):
-        """Ring poses around the object, facing it, reachable and faceable within H; the 3 N_PROP lowest by view cost
-        plus C_ACT x estimated actions, at least 0.4 m apart."""
+        """Goal poses on rings around the object, lowest view cost plus action cost first, at least 0.4 m apart."""
         pf, lm = obs.pathfinder, obs.pathfinder.lmap
         r_face = float(np.percentile(np.hypot(*(pts[:, [0, 2]] - center).T), 90))
         b = np.radians(np.arange(0, 360, 15))
@@ -377,12 +314,11 @@ class MppiV15:
         cij = np.floor((cand - lm.origin) / L.CELL).astype(int)
         togo = dist_t[cij[:, 0] * lm.n + cij[:, 1]] * L.CELL / S.FORWARD_M
         turns = np.abs(k) + 2 * (togo > 0.5)
-        # a warm-start rollout can only evaluate a proposal it reaches (and faces from) within the horizon
         head = np.array([G.bearing_yaw(here, c) for c in cand])
         k_out = np.round(np.abs([G.wrap(h - yaw0) for h in head]) / G.LATTICE)
         k_in = np.round(np.abs([G.wrap(G.bearing_yaw(c, center) - h) for c, h in zip(cand, head)]) / G.LATTICE)
         steps = np.where(togo > 0.5, togo + k_out + k_in, np.abs(k))
-        togo = np.where(steps <= min(self.H, getattr(obs, "remaining", self.H)), togo, np.inf)
+        togo = np.where(steps <= min(self.H, obs.remaining), togo, np.inf)
         rank = c + self.C_ACT * (np.where(np.isfinite(togo), togo, 1e3) + turns)
         order = np.argsort(rank)
         keep = []
@@ -393,12 +329,10 @@ class MppiV15:
                 keep.append(i)
             if len(keep) >= 3 * self.N_PROP:
                 break
-        self.prop_info = [(round(float(cand[i][0]), 2), round(float(cand[i][1]), 2), round(float(c[i]), 2)) for i in keep]
         return [cand[i] for i in keep]
 
     def path_rollout(self, obs, here, yaw0, goal, center, H, long_way=False):
-        """Warm-start rollout: lattice actions (0 F, 1 L, 2 R, 3 stay) that follow the local-map path here -> goal (pure pursuit on a
-        LOOK m look-ahead point, turning the short way when off by > 15 deg), then turn to face the object and stay."""
+        """Warm-start actions (0 F, 1 L, 2 R, 3 stay) along the local-map path to ``goal``, then face the object and stay."""
         pf = obs.pathfinder
         cells = pf.path_cells(here, goal)
         if not cells:
@@ -406,7 +340,7 @@ class MppiV15:
         path = np.array([pf.lmap.center(c) for c in cells] + [np.asarray(goal, float)])
         seq, pos, k = [], here.astype(float).copy(), 0
         arrived = False
-        if long_way:   # the initial rotation the other way round (does not sweep the view past the object)
+        if long_way:
             diff = G.wrap(G.bearing_yaw(pos, path[min(len(path) - 1, 2)]) - yaw0)
             n = int(round(abs(diff) / G.LATTICE))
             if n == 0:
@@ -433,8 +367,7 @@ class MppiV15:
         return np.array(seq[:H], int)
 
     def rollout(self, seqs, x0, yaw0, pf):
-        """Poses (K, H+1, 3) and bump counts (K,) of action sequences (K, H) on the inflated local grid (stay: neither
-        turn nor step)."""
+        """Poses (K, H+1, 3) and bump counts (K,) of action sequences (K, H) on the inflated local grid."""
         seqs = np.where(seqs == self.STAY, -1, seqs)
         K, H = seqs.shape
         lm = pf.lmap
@@ -466,12 +399,10 @@ class MppiV15:
         return poses, bumps
 
     def nominal(self, obs, here, yaw0, goal, center, H):
-        """closer's next H actions on the lattice (0 F, 1 L, 2 R, 3 stay): the cost-to-go descent to ``goal`` (each step: the
-        heading k x 30 deg minimising |k| turns + forward steps until blocked + the cost-to-go there), facing the object
-        at the goal."""
+        """The next H actions (0 F, 1 L, 2 R, 3 stay) descending the cost-to-go to ``goal``, facing the object there."""
         pf = obs.pathfinder
         lm = pf.lmap
-        if goal is None:   # no goal: face the object
+        if goal is None:
             seq, k = [], 0
             for _ in range(H):
                 diff = G.wrap(G.bearing_yaw(here, center) - (yaw0 + k * G.LATTICE))
@@ -505,7 +436,7 @@ class MppiV15:
                         best = (c, dk)
                 dk = best[1]
                 a = 0 if dk == 0 and np.isfinite(best[0]) else (1 if dk > 0 else 2)
-                if not np.isfinite(best[0]):   # boxed in: face the object
+                if not np.isfinite(best[0]):
                     diff = G.wrap(G.bearing_yaw(pos, center) - yaw)
                     a = self.STAY if abs(math.degrees(diff)) <= 15.0 else (1 if diff > 0 else 2)
             seq.append(a)
@@ -526,14 +457,13 @@ class MppiV15:
         return np.r_[[first], rest][:H].astype(int), g
 
     def closer_action(self, obs):
-        """closer's next action as the harness would drive it (Closer.next_viewpoint + local_nav.LocalController),
-        as an index (0 F, 1 L, 2 R; STAY when closer is done)."""
+        """The naive approach's next action index (0 F, 1 L, 2 R; STAY when it is done)."""
         import dataclasses
         if self.c_done:
             return self.STAY
         if self.ctrl is None:
             self.ctrl = L.LocalController(self.sim, obs.pathfinder.lmap, obs.pathfinder)
-        if self.prev is not None:   # the action actually executed (MPPI may have deviated): bump detection
+        if self.prev is not None:
             self.ctrl.last = (self.prev[0], self.prev[1], self.prev[2])
         o = dataclasses.replace(obs, arrived=self.c_arrived)
         while True:
@@ -576,19 +506,18 @@ class MppiV15:
         if self.prev is not None and self.prev[2] == "move_forward":
             if pf.lmap.forward_feedback(self.prev[0], self.prev[1], obs.position):
                 pf.refresh(obs.position)
-        if self.done or not len(obs.cloud) or not hasattr(pf, "lmap"):
-            self.last = {"stop": "no_object" if not len(obs.cloud) else "done"}
+        if self.done or not len(obs.cloud):
             return None
         return self.execute(obs, self.plan(obs))
 
     def plan(self, obs):
-        """One MPPI optimization from the current pose: the lowest-cost rollout and the costs the stop rule needs."""
+        """One MPPI optimisation: the lowest-cost rollout and the costs the stop rule needs."""
         pf = obs.pathfinder
         here = np.asarray(obs.position)[[0, 2]].astype(float)
         cloud = np.asarray(obs.cloud)
         center = G.ObjectModel(cloud, obs.floor_y).center
         H = max(1, min(self.H, obs.remaining))
-        pts, wts, info = self.model_points(obs)
+        pts, wts = self.model_points(obs)
         self._prepare(obs, pts, wts, center, self.object_cells(self.vox, cloud))
         goals = list(self.proposals(obs, here, center, pts)) + ([self._ws_goal] if self._ws_goal is not None else [])
         warm = []
@@ -597,23 +526,22 @@ class MppiV15:
                 r = self.path_rollout(obs, here, obs.yaw, np.asarray(g, float), center, H, long_way=lw)
                 if r is not None:
                     warm.append(r)
-        if len(warm) > 2 * self.N_PROP:   # keep the warm starts with the lowest cost
+        if len(warm) > 2 * self.N_PROP:
             cst = self.costs(np.array(warm), here, obs.yaw, pf, center)[0]
             warm = [warm[i] for i in np.argsort(cst)[: 2 * self.N_PROP]]
-        j_prev = j_ws = None
-        if self.prev_rollout is not None and len(self.prev_rollout) > 1:   # the previous rollout, shifted one step
+        j_prev = None
+        if self.prev_rollout is not None and len(self.prev_rollout) > 1:
             j_prev = len(warm)
             warm.append(np.r_[self.prev_rollout[1:], np.full(H, self.STAY)][:H].astype(int))
         if self._ws_seq is not None:
-            j_ws = len(warm)
             warm.append(np.r_[self._ws_seq, np.full(H, self.STAY)][:H].astype(int))
         j_stay = len(warm)
         warm.append(np.full(H, self.STAY))
         diff = G.wrap(G.bearing_yaw(here, center) - obs.yaw)
-        warm.append(np.r_[[1 if diff > 0 else 2], np.full(H - 1, self.STAY)][:H])   # turn to face, then stay
+        warm.append(np.r_[[1 if diff > 0 else 2], np.full(H - 1, self.STAY)][:H])
         warm = np.array(warm)
         pi = np.tile(self.PRIOR, (H, 1))
-        best, best_cost, best_t, ws_cost = None, np.inf, 0, None
+        best, best_cost, best_t = None, np.inf, 0
         for it in range(self.ITERS):
             n_warm = self.K // 2
             centres = warm if best is None else np.r_[warm, best[None]]
@@ -627,15 +555,9 @@ class MppiV15:
             rollouts = np.where(stopped, self.STAY, rollouts)
             cost, tstar, c, poses = self.costs(rollouts, here, obs.yaw, pf, center)
             if it == 0:
-                self.warm_info = [("".join("FLRS"[a] for a in warm[j]), round(float(cost[j]), 2), int(tstar[j]),
-                                   round(float(c[j].min()), 2), [round(float(x), 2) for x in poses[j, -1]])
-                                  for j in range(len(warm))]
                 stay_cost = float(cost[j_stay])
-                c0 = float(c[0, 0])
-                if j_ws is not None:
-                    ws_cost = float(cost[j_ws])
                 if j_prev is not None:
-                    cost[j_prev] -= self.DELTA   # a new rollout must beat the previous one by the stop margin
+                    cost[j_prev] -= self.DELTA
             i = int(cost.argmin())
             if cost[i] < best_cost:
                 best, best_cost, best_t = rollouts[i].copy(), float(cost[i]), int(tstar[i])
@@ -643,31 +565,17 @@ class MppiV15:
             wt /= wt.sum()
             pi = np.einsum("k,kha->ha", wt, np.eye(4)[rollouts])[:, :3] + 1e-3
             pi /= pi.sum(1, keepdims=True)
-        return {"rollout": best, "cost": best_cost, "t*": best_t, "c0": c0, "ws_cost": ws_cost,
-                "stay_cost": stay_cost, "diff": diff, "info": info}
+        return {"rollout": best, "cost": best_cost, "t*": best_t, "stay_cost": stay_cost, "diff": diff}
 
     def stop_delta(self, p):
-        """The stop tolerance DELTA_eff for the belief's P(consistent) ``p`` (None: DELTA)."""
-        if p is None:
-            return self.DELTA
+        """DELTA scaled by (1 - P_STAR) / (1 - p) for the belief's P(consistent) ``p``, clipped to [0.2, 3] DELTA."""
         return float(np.clip(self.DELTA * (1 - self.P_STAR) / max(1 - float(p), 1e-3), 0.2 * self.DELTA,
                              3 * self.DELTA))
 
     def execute(self, obs, r):
         best, diff = r["rollout"], r["diff"]
         off = math.degrees(abs(diff))
-        self.last = {"phase": "mppi_v15", "J0": round(float(np.exp(-r["c0"])), 4), "cost": round(r["cost"], 3),
-                     "t*": r["t*"], "rollout": "".join("FLRS"[a] for a in best), "phantom": r["info"],
-                     "props": getattr(self, "prop_info", []), "warm": self.warm_info,
-                     "cut": [self.top_cut, self.top_seen, self.bot_cut, self.bot_seen]}
-        if self._ws_seq is not None:   # the warm-start trajectory and its tracking weight
-            self.last["ws"] = "".join("FLRS"[a] for a in self._ws_seq)
-            self.last["w"] = round(self._w, 2)
-            self.last["ws_cost"] = round(r["ws_cost"], 3)
-        p = (obs.meta or {}).get("p_consistent")
-        delta = self.stop_delta(p)
-        if p is not None:
-            self.last.update(p=round(float(p), 4), delta=round(delta, 4))
+        delta = self.stop_delta(obs.meta["p_consistent"])
         stop = r["stay_cost"] - r["cost"] < delta or best[0] == self.STAY or (self._w == 0.0 and r["t*"] == 0)
         if stop:
             if off > self.FACE_DEG:
@@ -675,11 +583,9 @@ class MppiV15:
                 self.prev_rollout = None
             else:
                 self.done = True
-                self.last["stop"] = "best_view"
                 return None
         else:
             action = ACTIONS[int(best[0])]
             self.prev_rollout = best
         self.prev = (np.asarray(obs.position).copy(), obs.yaw, action)
-        self.last["action"] = action
         return action

@@ -9,43 +9,15 @@ from gym.spaces import Dict as SpaceDict
 from gym.spaces import Discrete
 from torch import Tensor
 
-habitat_version = ""
+from habitat_baselines.common.tensor_dict import TensorDict
+from habitat_baselines.rl.ddppo.policy import PointNavResNetPolicy
+from habitat_baselines.rl.ppo.policy import PolicyActionData
 
-try:
-    import habitat
-    from habitat_baselines.rl.ddppo.policy import PointNavResNetPolicy
 
-    habitat_version = habitat.__version__
-
-    if habitat_version == "0.1.5":
-        print("Using habitat 0.1.5; assuming SemExp code is being used")
-
-        class PointNavResNetTensorOutputPolicy(PointNavResNetPolicy):
-            def act(self, *args: Any, **kwargs: Any) -> Tuple[Tensor, Tensor]:
-                value, action, action_log_probs, rnn_hidden_states = super().act(*args, **kwargs)
-                return action, rnn_hidden_states
-
-    else:
-        from habitat_baselines.common.tensor_dict import TensorDict
-        from habitat_baselines.rl.ppo.policy import PolicyActionData
-
-        class PointNavResNetTensorOutputPolicy(PointNavResNetPolicy):  # type: ignore
-            def act(self, *args: Any, **kwargs: Any) -> Tuple[Tensor, Tensor]:
-                policy_actions: "PolicyActionData" = super().act(*args, **kwargs)
-                return policy_actions.actions, policy_actions.rnn_hidden_states
-
-    HABITAT_BASELINES_AVAILABLE = True
-except ModuleNotFoundError:
-    from vlfm.policy.utils.non_habitat_policy.nh_pointnav_policy import (
-        PointNavResNetPolicy,
-    )
-
-    class PointNavResNetTensorOutputPolicy(PointNavResNetPolicy):  # type: ignore
-        """Already outputs a tensor, so no need to convert."""
-
-        pass
-
-    HABITAT_BASELINES_AVAILABLE = False
+class PointNavResNetTensorOutputPolicy(PointNavResNetPolicy):  # type: ignore
+    def act(self, *args: Any, **kwargs: Any) -> Tuple[Tensor, Tensor]:
+        policy_actions: "PolicyActionData" = super().act(*args, **kwargs)
+        return policy_actions.actions, policy_actions.rnn_hidden_states
 
 
 class WrappedPointNavResNetPolicy:
@@ -136,61 +108,22 @@ def load_pointnav_policy(file_path: str) -> PointNavResNetTensorOutputPolicy:
     Returns:
         PointNavResNetTensorOutputPolicy: The policy.
     """
-    if HABITAT_BASELINES_AVAILABLE:
-        obs_space = SpaceDict(
-            {
-                "depth": spaces.Box(low=0.0, high=1.0, shape=(224, 224, 1), dtype=np.float32),
-                "pointgoal_with_gps_compass": spaces.Box(
-                    low=np.finfo(np.float32).min,
-                    high=np.finfo(np.float32).max,
-                    shape=(2,),
-                    dtype=np.float32,
-                ),
-            }
-        )
-        action_space = Discrete(4)
-        if habitat_version == "0.1.5":
-            pointnav_policy = PointNavResNetTensorOutputPolicy(
-                obs_space,
-                action_space,
-                hidden_size=512,
-                num_recurrent_layers=2,
-                rnn_type="LSTM",
-                resnet_baseplanes=32,
-                backbone="resnet18",
-                normalize_visual_inputs=False,
-                obs_transform=None,
-            )
-            # Need to overwrite the visual encoder because it uses an older version of
-            # ResNet that calculates the compression size differently
-            from vlfm.policy.utils.non_habitat_policy.nh_pointnav_policy import (
-                PointNavResNetNet,
-            )
-
-            # print(pointnav_policy)
-            pointnav_policy.net = PointNavResNetNet(discrete_actions=True, no_fwd_dict=True)
-            state_dict = torch.load(file_path + ".state_dict", map_location="cpu")
-        else:
-            ckpt_dict = torch.load(file_path, map_location="cpu")
-            pointnav_policy = PointNavResNetTensorOutputPolicy.from_config(ckpt_dict["config"], obs_space, action_space)
-            state_dict = ckpt_dict["state_dict"]
-        pointnav_policy.load_state_dict(state_dict)
-        return pointnav_policy
-
-    else:
-        ckpt_dict = torch.load(file_path, map_location="cpu")
-        pointnav_policy = PointNavResNetTensorOutputPolicy()
-        current_state_dict = pointnav_policy.state_dict()
-        # Let old checkpoints work with new code
-        if "net.prev_action_embedding_cont.bias" not in ckpt_dict.keys():
-            ckpt_dict["net.prev_action_embedding_cont.bias"] = ckpt_dict["net.prev_action_embedding.bias"]
-        if "net.prev_action_embedding_cont.weights" not in ckpt_dict.keys():
-            ckpt_dict["net.prev_action_embedding_cont.weight"] = ckpt_dict["net.prev_action_embedding.weight"]
-
-        pointnav_policy.load_state_dict({k: v for k, v in ckpt_dict.items() if k in current_state_dict})
-        unused_keys = [k for k in ckpt_dict.keys() if k not in current_state_dict]
-        print(f"The following unused keys were not loaded when loading the pointnav policy: {unused_keys}")
-        return pointnav_policy
+    obs_space = SpaceDict(
+        {
+            "depth": spaces.Box(low=0.0, high=1.0, shape=(224, 224, 1), dtype=np.float32),
+            "pointgoal_with_gps_compass": spaces.Box(
+                low=np.finfo(np.float32).min,
+                high=np.finfo(np.float32).max,
+                shape=(2,),
+                dtype=np.float32,
+            ),
+        }
+    )
+    action_space = Discrete(4)
+    ckpt_dict = torch.load(file_path, map_location="cpu")
+    pointnav_policy = PointNavResNetTensorOutputPolicy.from_config(ckpt_dict["config"], obs_space, action_space)
+    pointnav_policy.load_state_dict(ckpt_dict["state_dict"])
+    return pointnav_policy
 
 
 def move_obs_to_device(

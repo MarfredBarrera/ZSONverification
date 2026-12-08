@@ -30,7 +30,7 @@ class Grid:
 
 def drive(walls, start, yaw, obj, steps=80):
     """Closed loop with a kinematic agent: a FORWARD whose step would touch (true clearance < 0) does not move."""
-    g, nav, p = Grid(walls), M.MedialNav(stop_m=0.65), np.array(start, float)
+    g, nav, p = Grid(walls), M.MedialNav(0.65, 0.2), np.array(start, float)
     touches, why = 0, None
     for _ in range(steps):
         a, info = nav.act([p[0], 0, p[1]], yaw, g, np.array(obj, float))
@@ -52,7 +52,7 @@ def drive(walls, start, yaw, obj, steps=80):
 
 class LatticeTest(unittest.TestCase):
     def test_through_a_doorway_without_touching(self):
-        for half_door in (0.4, 0.325):   # 0.8 m and 0.65 m doors in a wall at x = 0, centre z = 0.8
+        for half_door in (0.4, 0.325):
             walls = np.vstack([line((0, -3), (0, 0.8 - half_door)), line((0, 0.8 + half_door), (0, 3))])
             why, d, touches = drive(walls, (-1.2, -0.6), 0.3, [[1.5, 1.6]])
             self.assertEqual(why, "reached")
@@ -70,12 +70,11 @@ class LatticeTest(unittest.TestCase):
         self.assertLess(d, 1.35)
 
     def test_failed_forward_is_not_replanned_from_any_heading(self):
-        # open floor, object ahead; the agent's FORWARD has failed here: the plan must not turn away and come back to it
         g = Grid(line((-3, 2.9), (3, 2.9)))
-        nav = M.MedialNav(stop_m=0.65)
+        nav = M.MedialNav(0.65, 0.2)
         nav.blocked.add(nav._key(np.zeros(2), 0.0))
-        lat = M.Lattice(g.clearance, g.unknown, g.origin, RES, np.array([[0.0, -2.0]]), 0.65)
-        (acts, _), _ = lat.plan(np.zeros(2), 0.0, lambda p, hb: nav._key(p, hb * math.pi / 6) in nav.blocked)
+        lat = M.Lattice(g.clearance, g.unknown, g.origin, RES, np.array([[0.0, -2.0]]), 0.65, M.C_MIN)
+        acts, _ = lat.plan(np.zeros(2), 0.0, lambda p, hb: nav._key(p, hb * math.pi / 6) in nav.blocked)
         self.assertNotEqual(acts[0], M.FORWARD)
         i = acts.index(M.FORWARD)
         heading = sum(1 if a == M.LEFT else -1 for a in acts[:i]) % 12

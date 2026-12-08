@@ -1,10 +1,5 @@
-"""Per-episode results of run_ros1.sh as TSV on stdout: python parse_ros1.py OUT_DIR
-
-Reads OUT_DIR/epi<N>.log (upstream habitat_evaluation.py stdout, single-episode mode): result category =
-`Result: ...` (check_failure category or "success"), success/SPL/soft SPL = the "Average ..." table rows (one
-episode), steps = last "Step: n" line, rc/seconds = the RUN_RC trailer of run_ros1.sh. A log without a
-`Result:` line (crash, timeout) gets category ERROR.
-"""
+"""Per-episode results of run_ros1.sh as TSV on stdout: python parse_ros1.py OUT_DIR (reads OUT_DIR/epi<N>.log;
+a log without a `Result:` line gets category ERROR)."""
 import re
 import sys
 from pathlib import Path

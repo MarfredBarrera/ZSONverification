@@ -6,7 +6,6 @@ from typing import Any, Dict, Union
 import numpy as np
 import torch
 from depth_camera_filtering import filter_depth
-from frontier_exploration.base_explorer import BaseExplorer
 from habitat.tasks.nav.object_nav_task import ObjectGoalSensor
 from habitat_baselines.common.baseline_registry import baseline_registry
 from habitat_baselines.common.tensor_dict import TensorDict
@@ -23,32 +22,9 @@ from vlfm.vlm.grounding_dino import ObjectDetections
 
 from ..mapping.obstacle_map import ObstacleMap
 from .base_objectnav_policy import BaseObjectNavPolicy, VLFMConfig
-from .itm_policy import ITMPolicy, ITMPolicyV2, ITMPolicyV3
+from .itm_policy import ITMPolicyV2
 
 HM3D_ID_TO_NAME = ["chair", "bed", "potted plant", "toilet", "tv", "couch"]
-MP3D_ID_TO_NAME = [
-    "chair",
-    "table|dining table|coffee table|side table|desk",  # "table",
-    "framed photograph",  # "picture",
-    "cabinet",
-    "pillow",  # "cushion",
-    "couch",  # "sofa",
-    "bed",
-    "nightstand",  # "chest of drawers",
-    "potted plant",  # "plant",
-    "sink",
-    "toilet",
-    "stool",
-    "towel",
-    "tv",  # "tv monitor",
-    "shower",
-    "bathtub",
-    "counter",
-    "fireplace",
-    "gym equipment",
-    "seating",
-    "clothes",
-]
 
 
 class TorchActionIDs:
@@ -78,7 +54,6 @@ class HabitatMixin:
         max_depth: float,
         camera_fov: float,
         image_width: int,
-        dataset_type: str = "hm3d",
         *args: Any,
         **kwargs: Any,
     ) -> None:
@@ -89,7 +64,6 @@ class HabitatMixin:
         camera_fov_rad = np.deg2rad(camera_fov)
         self._camera_fov = camera_fov_rad
         self._fx = self._fy = image_width / (2 * np.tan(camera_fov_rad / 2))
-        self._dataset_type = dataset_type
 
     @classmethod
     def from_config(cls, config: DictConfig, *args_unused: Any, **kwargs_unused: Any) -> "HabitatMixin":
@@ -109,12 +83,7 @@ class HabitatMixin:
         # Only bother visualizing if we're actually going to save the video
         kwargs["visualize"] = len(config.habitat_baselines.eval.video_option) > 0
 
-        if "hm3d" in config.habitat.dataset.data_path:
-            kwargs["dataset_type"] = "hm3d"
-        elif "mp3d" in config.habitat.dataset.data_path:
-            kwargs["dataset_type"] = "mp3d"
-        else:
-            raise ValueError("Dataset type could not be inferred from habitat config")
+        assert "hm3d" in config.habitat.dataset.data_path, "Dataset type could not be inferred from habitat config"
 
         return cls(**kwargs)
 
@@ -129,13 +98,7 @@ class HabitatMixin:
         """Converts object ID to string name, returns action as PolicyActionData"""
         object_id: int = observations[ObjectGoalSensor.cls_uuid][0].item()
         obs_dict = observations.to_tree()
-        if self._dataset_type == "hm3d":
-            obs_dict[ObjectGoalSensor.cls_uuid] = HM3D_ID_TO_NAME[object_id]
-        elif self._dataset_type == "mp3d":
-            obs_dict[ObjectGoalSensor.cls_uuid] = MP3D_ID_TO_NAME[object_id]
-            self._non_coco_caption = " . ".join(MP3D_ID_TO_NAME).replace("|", " . ") + " ."
-        else:
-            raise ValueError(f"Dataset type {self._dataset_type} not recognized")
+        obs_dict[ObjectGoalSensor.cls_uuid] = HM3D_ID_TO_NAME[object_id]
         parent_cls: BaseObjectNavPolicy = super()  # type: ignore
         try:
             action, rnn_hidden_states = parent_cls.act(obs_dict, rnn_hidden_states, prev_actions, masks, deterministic)
@@ -238,41 +201,7 @@ class HabitatMixin:
 
 
 @baseline_registry.register_policy
-class OracleFBEPolicy(HabitatMixin, BaseObjectNavPolicy):
-    def _explore(self, observations: TensorDict) -> Tensor:
-        explorer_key = [k for k in observations.keys() if k.endswith("_explorer")][0]
-        pointnav_action = observations[explorer_key]
-        return pointnav_action
-
-
-@baseline_registry.register_policy
-class SuperOracleFBEPolicy(HabitatMixin, BaseObjectNavPolicy):
-    def act(
-        self,
-        observations: TensorDict,
-        rnn_hidden_states: Any,  # can be anything because it is not used
-        *args: Any,
-        **kwargs: Any,
-    ) -> PolicyActionData:
-        return PolicyActionData(
-            actions=observations[BaseExplorer.cls_uuid],
-            rnn_hidden_states=rnn_hidden_states,
-            policy_info=[self._policy_info],
-        )
-
-
-@baseline_registry.register_policy
-class HabitatITMPolicy(HabitatMixin, ITMPolicy):
-    pass
-
-
-@baseline_registry.register_policy
 class HabitatITMPolicyV2(HabitatMixin, ITMPolicyV2):
-    pass
-
-
-@baseline_registry.register_policy
-class HabitatITMPolicyV3(HabitatMixin, ITMPolicyV3):
     pass
 
 

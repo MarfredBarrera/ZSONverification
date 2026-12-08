@@ -1,6 +1,6 @@
 services:
   dev:
-    image: 3d-aware:latest
+    image: actid:latest
     build:
       context: .
       dockerfile: docker/Dockerfile
@@ -12,8 +12,6 @@ services:
     stdin_open: true
     tty: true
     shm_size: 8gb
-    ports:
-      - "${WEB_PORT:-7860}:7860"
     deploy:
       resources:
         reservations:
@@ -35,8 +33,6 @@ services:
       HF_TOKEN: ${HF_TOKEN:-}
     volumes:
       - .:/workspace
-      # Make the environment wrapper available immediately without rebuilding.
       - ./docker/sam3d-env:/usr/local/bin/sam3d-env:ro
       - ${DATA_DIR:-./data}:/data
-      - ${OUTPUT_DIR:-./outputs}:/outputs
     command: [bash]

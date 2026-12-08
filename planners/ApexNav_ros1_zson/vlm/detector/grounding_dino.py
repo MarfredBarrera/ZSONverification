@@ -71,11 +71,7 @@ class GroundingDINO:
                 box_threshold=box_threshold,
                 text_threshold=text_threshold,
             )
-        detections = ObjectDetections(boxes, logits, phrases, image_source=image)
-
-        # Remove detections whose class names do not exactly match the provided classes
-        # classes = caption_to_use[: -len(" .")].split(" . ")
-        # detections.filter_by_class(classes)
+        detections = ObjectDetections(boxes, logits, phrases)
 
         return detections
 
@@ -98,7 +94,7 @@ class GroundingDINOClient:
             box_threshold=box_threshold,
             text_threshold=text_threshold,
         )
-        detections = ObjectDetections.from_json(response, image_source=image_numpy)
+        detections = ObjectDetections.from_json(response)
         return detections
 
 

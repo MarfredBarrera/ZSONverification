@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
-mkdir -p /data/home /data/cache /data/checkpoints /outputs
+mkdir -p /data/home /data/cache /data/checkpoints
 exec "$@"

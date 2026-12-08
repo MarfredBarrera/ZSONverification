@@ -56,38 +56,6 @@ def get_rotation_matrix(angle: float, ndims: int = 2) -> np.ndarray:
         raise ValueError("ndims must be 2 or 3")
 
 
-def wrap_heading(theta: float) -> float:
-    """Wraps given angle to be between -pi and pi.
-
-    Args:
-        theta (float): The angle in radians.
-    Returns:
-        float: The wrapped angle in radians.
-    """
-    return (theta + np.pi) % (2 * np.pi) - np.pi
-
-
-def calculate_vfov(hfov: float, width: int, height: int) -> float:
-    """Calculates the vertical field of view (VFOV) based on the horizontal field of
-    view (HFOV), width, and height of the image sensor.
-
-    Args:
-        hfov (float): The HFOV in radians.
-        width (int): Width of the image sensor in pixels.
-        height (int): Height of the image sensor in pixels.
-
-    Returns:
-        A float representing the VFOV in radians.
-    """
-    # Calculate the diagonal field of view (DFOV)
-    dfov = 2 * math.atan(math.tan(hfov / 2) * math.sqrt((width**2 + height**2) / (width**2 + height**2)))
-
-    # Calculate the vertical field of view (VFOV)
-    vfov = 2 * math.atan(math.tan(dfov / 2) * (height / math.sqrt(width**2 + height**2)))
-
-    return vfov
-
-
 def within_fov_cone(
     cone_origin: np.ndarray,
     cone_angle: float,
@@ -114,32 +82,6 @@ def within_fov_cone(
 
     mask = np.logical_and(dists <= cone_range, np.abs(angle_diffs) <= cone_fov / 2)
     return points[mask]
-
-
-def convert_to_global_frame(agent_pos: np.ndarray, agent_yaw: float, local_pos: np.ndarray) -> np.ndarray:
-    """Converts a given position from the agent's local frame to the global frame.
-
-    Args:
-        agent_pos (np.ndarray): A 3D vector representing the agent's position in their
-            local frame.
-        agent_yaw (float): The agent's yaw in radians.
-        local_pos (np.ndarray): A 3D vector representing the position to be converted in
-            the agent's local frame.
-
-    Returns:
-        A 3D numpy array representing the position in the global frame.
-    """
-    # Append a homogeneous coordinate of 1 to the local position vector
-    local_pos_homogeneous = np.append(local_pos, 1)
-
-    # Construct the homogeneous transformation matrix
-    transformation_matrix = xyz_yaw_to_tf_matrix(agent_pos, agent_yaw)
-
-    # Perform the transformation using matrix multiplication
-    global_pos_homogeneous = transformation_matrix.dot(local_pos_homogeneous)
-    global_pos_homogeneous = global_pos_homogeneous[:3] / global_pos_homogeneous[-1]
-
-    return global_pos_homogeneous
 
 
 def extract_yaw(matrix: np.ndarray) -> float:
@@ -252,20 +194,3 @@ def get_fov(focal_length: float, image_height_or_width: int) -> float:
     # Calculate the field of view using the formula
     fov = 2 * math.atan((image_height_or_width / 2) / focal_length)
     return fov
-
-
-def pt_from_rho_theta(rho: float, theta: float) -> np.ndarray:
-    """
-    Given a rho and theta, computes the x and y coordinates.
-
-    Args:
-        rho: Distance from the origin.
-        theta: Angle from the x-axis.
-
-    Returns:
-        numpy.ndarray: x and y coordinates.
-    """
-    x = rho * math.cos(theta)
-    y = rho * math.sin(theta)
-
-    return np.array([x, y])

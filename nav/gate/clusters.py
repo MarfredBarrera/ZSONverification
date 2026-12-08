@@ -1,4 +1,4 @@
-"""Stable object ids for planners without object clusters of their own (VLFM, StopWatch)."""
+"""Stable object ids for planners without object clusters of their own (VLFM)."""
 from typing import Optional
 
 import numpy as np
@@ -9,7 +9,7 @@ class Clusters:
 
     def __init__(self, match_m: float) -> None:
         self.match_m = match_m
-        self.sums: list = []   # per id: summed xy
+        self.sums: list = []
         self.counts: list = []
 
     def centroid(self, cid: int) -> np.ndarray:

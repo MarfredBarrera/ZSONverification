@@ -12,8 +12,6 @@
 #include <exploration_manager/exploration_data.h>
 #include <lkh_mtsp_solver/SolveMTSP.h>
 #include <plan_env/map_ros.h>
-#include <path_searching/kino_astar.h>
-#include <trajectory_manager/optimizer.h>
 
 using namespace Eigen;
 
@@ -53,19 +51,8 @@ void ExplorationManager::initialize(ros::NodeHandle& nh)
   ray_caster2d_.reset(new RayCaster2D);
   ray_caster2d_->setParams(resolution, origin);
   tsp_client_ = nh.serviceClient<lkh_mtsp_solver::SolveMTSP>("/solve_tsp", true);
-
-  // Initialize KinoAstar and GCopter for real-world trajectory planning
-  kinoastar_.reset(new KinoAstar(nh, sdf_map_));
-  kinoastar_->init();
-  
-  Config gcopter_config(nh);
-  gcopter_.reset(new Gcopter(gcopter_config, nh, sdf_map_, kinoastar_));
-  
-  ROS_INFO("[ExplorationManager] KinoAstar and GCopter initialized for real-world mode");
 }
 
-// Over-depth target points this close to a position the perception gate rejected are dropped (the match distance of
-// the gate)
 static constexpr double SUPPRESS_RADIUS = 0.75;
 
 int ExplorationManager::planNextBestPoint(const Vector3d& pos, const double& yaw)
@@ -77,17 +64,13 @@ int ExplorationManager::planNextBestPoint(const Vector3d& pos, const double& yaw
   // Clear previous planning results
   ed_->tsp_tour_.clear();
   ed_->next_best_path_.clear();
-  ed_->target_cluster_id_ = -1;  // cluster each SEARCH_* return below heads to
-  // Record the target of a SEARCH_* return: its cluster (-1: none) and nearest point
+  ed_->target_cluster_id_ = -1;
   auto setTarget = [&](int id, const pcl::shared_ptr<pcl::PointCloud<pcl::PointXYZ>>& cloud) {
     ed_->target_cluster_id_ = id;
     Vector2d object_pos = findNearestObjectPoint(pos, cloud);
     ed_->target_object_pos_ = object_pos.x() < -999.0 ? ed_->next_pos_ : object_pos;
   };
 
-  // ==================== Perception gate approach (state 3) ====================
-  // The cluster the gate asked to approach is the target, whatever its confidence rank; when no object path to it
-  // exists the FSM ends the approach (forced_failed_)
   forced_failed_ = false;
   if (forced_cluster_id_ >= 0) {
     auto cloud = sdf_map_->object_map2d_->getObjectCloud(forced_cluster_id_);
@@ -95,7 +78,6 @@ int ExplorationManager::planNextBestPoint(const Vector3d& pos, const double& yaw
       setTarget(forced_cluster_id_, cloud);
       return SEARCH_BEST_OBJECT;
     }
-    // As the extreme case below: a target first reached with relaxed constraints
     if (!cloud->points.empty() && searchObjectPathExtreme(pos, cloud, ed_->next_pos_, ed_->next_best_path_)) {
       setTarget(forced_cluster_id_, cloud);
       return SEARCH_EXTREME;
@@ -124,7 +106,6 @@ int ExplorationManager::planNextBestPoint(const Vector3d& pos, const double& yaw
   }
 
   // ==================== Navigation Mode: Over-Depth Objects ====================
-  // (minus positions the perception gate rejected; the cloud itself when none)
   auto over_depth_cloud =
       object_map2d_->withoutSuppressed(object_map2d_->over_depth_object_cloud_, SUPPRESS_RADIUS);
   if (!over_depth_cloud->points.empty()) {
@@ -702,35 +683,6 @@ void ExplorationManager::calcSemanticFrontierInfo(const vector<SemanticFrontier>
       std::cout << "Value: " << std::fixed << std::setprecision(3) << sem_frontier.semantic_value
                 << std::endl;
   }
-}
-
-bool ExplorationManager::planTrajectory(
-    const Eigen::VectorXd& start, const Eigen::VectorXd& end, const Vector3d& ctrl)
-{
-  if (!gcopter_ || !kinoastar_) {
-    ROS_WARN_THROTTLE(1.0, "[ExplorationManager] GCopter or KinoAstar not initialized for real-world mode");
-    return false;
-  }
-  
-  Eigen::VectorXd goal_state, current_state;
-  Vector3d control = ctrl;
-  goal_state = end;
-  current_state = start;
-
-  // Kinodynamic A* search
-  kinoastar_->reset();
-  kinoastar_->search(goal_state, current_state, control);
-  kinoastar_->getKinoNode();
-  
-  if (kinoastar_->has_path_) {
-    kinoastar_->kinoastarFlatPathPub(kinoastar_->flat_trajs_);
-    gcopter_->minco_plan();
-    std::vector<Trajectory<7, 3>> final_trajes = gcopter_->final_trajes;
-    gcopter_->mincoPathPub(gcopter_->final_trajes, gcopter_->final_singuls);
-    return true;
-  }
-  
-  return false;
 }
 
 }  // namespace apexnav_planner

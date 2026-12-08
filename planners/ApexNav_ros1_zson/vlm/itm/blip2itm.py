@@ -54,17 +54,6 @@ class BLIP2ITM:
             ).item()
         return cosine
 
-    def itm_scores(self, image: np.ndarray, txt: str) -> np.ndarray:
-        pil_img = Image.fromarray(image)
-        img = self.vis_processors["eval"](pil_img).unsqueeze(0).to(self.device)
-        txt = self.text_processors["eval"](txt)
-        with torch.inference_mode():
-            itm_output = self.model({"image": img, "text_input": txt}, match_head="itm")
-            itm_scores = torch.nn.functional.softmax(itm_output, dim=1)
-
-        itm_score = itm_scores[:, 1].item()
-        return itm_score
-
 
 class BLIP2ITMClient:
     def __init__(self, port: int = 12182):
@@ -74,11 +63,6 @@ class BLIP2ITMClient:
         # print(f"BLIP2ITMClient.cosine: {image.shape}, {txt}")
         response = send_request(self.url, image=image, txt=txt)
         return float(response["response"])
-
-    def itm_score(self, image: np.ndarray, txt: str) -> np.ndarray:
-        print(f"Question of blip2 is:{txt}")
-        response = send_request(self.url, image=image, txt=txt)
-        return float(response["itm score"])
 
 
 if __name__ == "__main__":
@@ -93,10 +77,7 @@ if __name__ == "__main__":
     class BLIP2ITMServer(ServerMixin, BLIP2ITM):
         def process_payload(self, payload: dict) -> dict:
             image = str_to_image(payload["image"])
-            return {
-                "response": self.cosine(image, payload["txt"]),
-                "itm score": self.itm_scores(image, payload["txt"]),
-            }
+            return {"response": self.cosine(image, payload["txt"])}
 
     blip = BLIP2ITMServer()
     print("Model loaded!")

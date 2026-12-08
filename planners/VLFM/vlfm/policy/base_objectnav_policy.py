@@ -15,7 +15,6 @@ from vlfm.mapping.obstacle_map import ObstacleMap
 from vlfm.obs_transformers.utils import image_resize
 from vlfm.policy.utils.pointnav_policy import WrappedPointNavResNetPolicy
 from vlfm.utils.geometry_utils import get_fov, rho_theta
-from vlfm.vlm.blip2 import BLIP2Client
 from vlfm.vlm.coco_classes import COCO_CLASSES
 from vlfm.vlm.grounding_dino import GroundingDINOClient, ObjectDetections
 from vlfm.vlm.sam import MobileSAMClient
@@ -53,8 +52,6 @@ class BaseObjectNavPolicy(BasePolicy):
         agent_radius: float = 0.18,
         obstacle_map_area_threshold: float = 1.5,
         hole_area_thresh: int = 100000,
-        use_vqa: bool = False,
-        vqa_prompt: str = "Is this ",
         coco_threshold: float = 0.8,
         non_coco_threshold: float = 0.4,
         *args: Any,
@@ -64,16 +61,12 @@ class BaseObjectNavPolicy(BasePolicy):
         self._object_detector = GroundingDINOClient(port=int(os.environ.get("GROUNDING_DINO_PORT", "12181")))
         self._coco_object_detector = YOLOv7Client(port=int(os.environ.get("YOLOV7_PORT", "12184")))
         self._mobile_sam = MobileSAMClient(port=int(os.environ.get("SAM_PORT", "12183")))
-        self._use_vqa = use_vqa
-        if use_vqa:
-            self._vqa = BLIP2Client(port=int(os.environ.get("BLIP2_PORT", "12185")))
         self._pointnav_policy = WrappedPointNavResNetPolicy(pointnav_policy_path)
         self._object_map: ObjectPointCloudMap = ObjectPointCloudMap(erosion_size=object_map_erosion_size)
         self._depth_image_shape = tuple(depth_image_shape)
         self._pointnav_stop_radius = pointnav_stop_radius
         self._visualize = visualize
-        self._vqa_prompt = vqa_prompt
-        self._coco_threshold = float(os.environ.get("COCO_CONF", coco_threshold))  # opt-in override (also the YOLO server's floor)
+        self._coco_threshold = coco_threshold
         self._non_coco_threshold = non_coco_threshold
 
         self._num_steps = 0
@@ -82,16 +75,14 @@ class BaseObjectNavPolicy(BasePolicy):
         self._done_initializing = False
         self._called_stop = False
         self._compute_frontiers = compute_frontiers
-        # Opt-in ZSON verification step (see vlfm/policy/zson_adapter.py) and episode recorder (zson_record.py,
-        # a passive observer, both arms); raw VLFM when neither variable is set
         self._zson = self._rec = None
         if os.environ.get("ZSON_VERIFIER_URL") or os.environ.get("ZSON_RECORD"):
             from vlfm.policy.zson_record import EpisodeRecorder
 
             self._rec = EpisodeRecorder(self, "gate" if os.environ.get("ZSON_VERIFIER_URL") else "baseline")
             self._detected: List[Tuple[np.ndarray, float]] = []
-            self._below: List[Tuple[np.ndarray, float, str]] = []  # target-class boxes the confidence threshold dropped
-            self._dropped: List[Tuple[np.ndarray, float, str]] = []  # the same with MobileSAM masks (recorder only)
+            self._below: List[Tuple[np.ndarray, float, str]] = []
+            self._dropped: List[Tuple[np.ndarray, float, str]] = []
         if os.environ.get("ZSON_VERIFIER_URL"):
             from vlfm.policy.zson_adapter import ZSONAdapter
 
@@ -149,10 +140,10 @@ class BaseObjectNavPolicy(BasePolicy):
             self._rec.observe(observations)
         if self._zson is not None:
             self._zson.observe()
-            if self._done_initializing:  # the step decides on VLFM's target object before VLFM acts on it
+            if self._done_initializing:
                 zson_action, goal = self._zson.act()
 
-        if zson_action is not None:  # the step drives (GOTO / CONTROL)
+        if zson_action is not None:
             mode = "zson"
             pointnav_action = zson_action
         elif not self._done_initializing:  # Initialize
@@ -251,8 +242,6 @@ class BaseObjectNavPolicy(BasePolicy):
         return policy_info
 
     def _get_object_detections(self, img: np.ndarray) -> ObjectDetections:
-        if self._zson is not None and self._zson.self_trigger:  # SAM3 is the target perception (zson_adapter.detect)
-            return ObjectDetections(torch.zeros((0, 4)), torch.zeros(0), [], img, "xyxy")
         target_classes = self._target_object.split("|")
         has_coco = any(c in COCO_CLASSES for c in target_classes) and self._load_yolo
         has_non_coco = any(c not in COCO_CLASSES for c in target_classes)
@@ -355,8 +344,6 @@ class BaseObjectNavPolicy(BasePolicy):
             self._detected = []
             self._dropped = [(self._mobile_sam.segment_bbox(rgb, (b * np.array([width, height, width, height])).tolist()), sc, ph)
                              for b, sc, ph in self._below]
-            if self._zson is not None and self._zson.self_trigger:  # the recorder and the adapter read these
-                self._detected = self._zson.detect(rgb)
         if np.array_equal(depth, np.ones_like(depth)) and detections.num_detections > 0:
             depth = self._infer_depth(rgb, min_depth, max_depth)
             obs = list(self._observations_cache["object_map_rgbd"][0])
@@ -365,20 +352,6 @@ class BaseObjectNavPolicy(BasePolicy):
         for idx in range(len(detections.logits)):
             bbox_denorm = detections.boxes[idx] * np.array([width, height, width, height])
             object_mask = self._mobile_sam.segment_bbox(rgb, bbox_denorm.tolist())
-
-            # If we are using vqa, then use the BLIP2 model to visually confirm whether
-            # the contours are actually correct.
-
-            if self._use_vqa:
-                contours, _ = cv2.findContours(object_mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
-                annotated_rgb = cv2.drawContours(rgb.copy(), contours, -1, (255, 0, 0), 2)
-                question = f"Question: {self._vqa_prompt}"
-                if not detections.phrases[idx].endswith("ing"):
-                    question += "a "
-                question += detections.phrases[idx] + "? Answer:"
-                answer = self._vqa.ask(annotated_rgb, question)
-                if not answer.lower().startswith("yes"):
-                    continue
 
             self._object_masks[object_mask > 0] = 1
             if self._rec is not None:
@@ -433,8 +406,6 @@ class VLFMConfig:
     min_obstacle_height: float = 0.61
     max_obstacle_height: float = 0.88
     hole_area_thresh: int = 100000
-    use_vqa: bool = False
-    vqa_prompt: str = "Is this "
     coco_threshold: float = 0.8
     non_coco_threshold: float = 0.4
     agent_radius: float = 0.18

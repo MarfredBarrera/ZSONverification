@@ -1,11 +1,4 @@
-"""Bookkeeping of scripts/run_pool.sh (runs in the vlfm container, cwd = the VLFM repo).
-
-  python scripts/pool_plan.py plan    <run> <episodes file> <workers> <round>   # subsets of the not-yet-done episodes
-  python scripts/pool_plan.py collect <run>                                     # outputs/<run>/results.jsonl, prints done count
-
-Episodes file: run_index per line (first token; the TSV episodes_apexnav1000.tsv works too). Worker k of round n runs
-data/subsets/<run>/w<k>_r<n> and writes outputs/<run>/w<k>_r<n>; an episode is done when one of those folders has its JSON.
-"""
+"""Bookkeeping of run_pool.sh: `plan <run> <episodes> <workers> <round>` writes worker subsets, `collect <run>` writes results.jsonl."""
 import csv
 import glob
 import json
@@ -15,7 +8,6 @@ import sys
 
 
 def done_results(run):
-    """{run_index: record} of every finished episode of every worker folder of the run."""
     out = {}
     for d in sorted(glob.glob(f"outputs/{run}/w*_r*")):
         index = f"data/subsets/{run}/{os.path.basename(d)}/index.tsv"
@@ -45,7 +37,7 @@ else:
     done = done_results(run)
     todo = [i for i in wanted if i not in done]
     for k in range(workers):
-        mine = todo[k::workers]   # interleaved: every worker visits every scene
+        mine = todo[k::workers]
         if mine:
             subprocess.run([sys.executable, "scripts/make_episode_subset.py", "--out", f"data/subsets/{run}/w{k}_r{rnd}",
                             "--run-indices", ",".join(map(str, mine))], check=True, stdout=subprocess.DEVNULL)

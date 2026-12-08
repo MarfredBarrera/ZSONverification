@@ -13,11 +13,11 @@ class ClearanceTest(unittest.TestCase):
         blocked = ~np.isfinite(pf.cost)
         self.assertTrue(blocked.any())
         i0, j0 = lm.cell([0.0, 0.0])
-        first = i0 + int(np.argmax(blocked[i0:, j0]))      # first blocked cell along +x from the origin
+        first = i0 + int(np.argmax(blocked[i0:, j0]))
         poses = np.zeros((3, 2, 3))
-        for k, off in enumerate((1, 2)):                    # 1 and 2 cells (0.1, 0.2 m) from the inflated region
+        for k, off in enumerate((1, 2)):
             poses[k, :, :2] = lm.center([first - off, j0])
-        poses[2, :, :2] = lm.center([i0 - 20, j0])           # far away
+        poses[2, :, :2] = lm.center([i0 - 20, j0])
         planner = MppiV15()
         pen = planner.clearance_penalty(poses, pf)
         self.assertGreater(pen[0], pen[1])

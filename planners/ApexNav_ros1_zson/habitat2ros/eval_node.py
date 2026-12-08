@@ -1,16 +1,9 @@
-"""
-ROS 1 interface of the gate's evaluation loop (habitat_evaluation.py).
-
-Owns every topic the perception gate adds on the simulator side: the planner's fusion snapshots, verification
-requests / results, StepActions, and the lockstep switch (plan_env/lockstep.h). The upstream handshake with the
-planner (/habitat/state, /ros/state, observations) stays in habitat_evaluation.py as upstream wrote it.
-"""
+"""ROS 1 topics the verification gate adds on the simulator side: fusion snapshots, verification requests / results,
+StepActions and the lockstep switch (plan_env/lockstep.h)."""
 
 import time
-from copy import deepcopy
 
 import rospy
-from sensor_msgs.msg import Image
 from std_msgs.msg import Int32
 
 from plan_env.msg import (
@@ -23,23 +16,21 @@ from plan_env.msg import (
 )
 
 from habitat2ros.habitat_publisher import make_step_messages
-from params import FINAL_RESULT, EXPL_RESULT
 
 
 class GateNode:
     def __init__(self, ros_pub, lockstep_gate):
-        """ros_pub: habitat_publisher.ROSPublisher (its cv bridge builds the step messages). lockstep_gate: the gate's
-        phases run in lockstep (GATE_STEP=lockstep); the planner was launched with gate_lockstep to match."""
+        """``lockstep_gate``: the gate's phases run in lockstep (the planner was launched with gate_lockstep)."""
         self.ros_pub = ros_pub
         self.lockstep_gate = lockstep_gate
-        self.lockstep = False      # live: StepObservations instead of the async topics
-        self.accepted = False      # a verdict accepted something this episode (lockstep then stays on to the end)
-        self.object_fusion = None  # latest /object/fusion_state snapshot (dict)
+        self.lockstep = False
+        self.accepted = False
+        self.object_fusion = None
         self.verification_request = None
         self.last_verification_seq = 0
         self.verification_seq_floor = 0
-        self.step_action = None    # latest /habitat/step_action (dict)
-        self.global_action = None  # its action, taken by the loop
+        self.step_action = None
+        self.global_action = None
         self.lockstep_ack = None
         self.verification_result_pub = rospy.Publisher("/object/verification_result", VerificationResult, queue_size=10)
         rospy.Subscriber("/object/fusion_state", ObjectFusionState, self.object_fusion_callback, queue_size=10)
@@ -79,7 +70,7 @@ class GateNode:
         }
 
     def verification_request_callback(self, msg):
-        """Latch the planner's request. Its seq never resets, so one from before this episode is dropped."""
+        """Latch the planner's request; one from before this episode is dropped."""
         if msg.seq <= self.verification_seq_floor:
             print(f"[verification] dropping stale request seq={msg.seq}")
             return
@@ -94,7 +85,6 @@ class GateNode:
             "expl_result": int(msg.expl_result),
             "at_stop": bool(msg.at_stop),
             "fusion_seq": int(msg.fusion_seq),
-            # an approach re-request (perception gate state 3; 0: ordinary request)
             "approach_id": int(msg.approach_id),
             "viewpoint_status": int(msg.viewpoint_status),
             "viewpoint_x": float(msg.viewpoint_x),
@@ -121,15 +111,11 @@ class GateNode:
         }
         self.global_action = int(msg.action)
 
-    # ------------------------------------------------------------------ lockstep (plan_env/lockstep.h)
-
     def lockstep_ack_callback(self, msg):
         self.lockstep_ack = (bool(msg.lockstep), int(msg.step))
 
     def set_lockstep(self, on, step, timeout=60.0):
-        """Switch the planner into lockstep (it adopts ``step`` as its last integrated step) or back to async (barrier:
-        it must have integrated ``step``, its last lockstep step), and return once it has echoed the switch. No-op
-        for GATE_STEP=async or when already there."""
+        """Switch the planner into or out of lockstep at ``step`` and wait for its echo."""
         if not self.lockstep_gate or on == self.lockstep:
             return
         self.lockstep_ack = None
@@ -142,7 +128,7 @@ class GateNode:
         self.lockstep = on
 
     def publish_step_observation(self, step, observations, itm=None, clouds=None, reopen=()):
-        """Everything the planner's map needs from one executed step, in one message."""
+        """Publish everything the planner's map needs from one executed step as one message."""
         msg = StepObservation()
         msg.step = int(step)
         msg.depth, msg.odom, msg.camera_pose = make_step_messages(self.ros_pub.bridge, rospy.Time.now(), observations)
@@ -155,8 +141,7 @@ class GateNode:
         self.step_obs_pub.publish(msg)
 
     def wait_for_fusion(self, seq, timeout=60.0):
-        """Wait until the planner's fusion snapshot numbered ``seq`` has arrived, so the gate and the recorder see the
-        snapshot the planner acted on."""
+        """Wait until the planner's fusion snapshot numbered ``seq`` has arrived."""
         deadline = time.time() + timeout
         while seq > 0 and (self.object_fusion is None or self.object_fusion["update_seq"] < seq):
             if time.time() > deadline:
@@ -164,11 +149,9 @@ class GateNode:
             time.sleep(0.01)
 
     def publish_verification_result(self, seq, cluster_id, state, approach=None, resume_step=0):
-        """Answer a request (state 1 accept, -1 reject, 2 defer, 3 approach ``approach``:
-        ``VerificationGate.pending_approach``) or reopen a cluster (state 0). ``resume_step``: the verdict comes after an
-        approach the gate drove itself, ending at that step."""
+        """Answer a request (state 1 accept, -1 reject, 2 defer, 3 approach ``approach``) or reopen a cluster (state 0)."""
         if int(state) == 1:
-            self.accepted = True   # after an accept the episode stays in lockstep (no hand-back)
+            self.accepted = True
         msg = VerificationResult()
         msg.seq = int(seq)
         msg.cluster_id = int(cluster_id)

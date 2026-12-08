@@ -1,14 +1,12 @@
-"""World-height occupancy projected through the current agent's body band.
-
-A persistent map cannot classify height relative to the episode's starting floor:
-walkable floor elevation changes then become walls. Keep vertical evidence and
-select the collision band using the current odometry height instead.
-"""
+"""Local map whose collision band is the agent's body band at its current height, over kept vertical evidence."""
 import math
 
 import numpy as np
 
 from nav.approach import geom as G, local_nav as L, scene as S
+
+
+MAX_DEPTH, STRIDE = 5., 6
 
 
 class BodyMap(L.LocalMap):
@@ -48,11 +46,11 @@ class BodyMap(L.LocalMap):
         valid = (ij >= 0).all(1) & (ij < self.n).all(1) & (z >= 0) & (z < self.hits.shape[2])
         return ij, z, valid
 
-    def update(self, depth, cam_pos, cam_rot, base_y, max_depth=5., stride=6):
+    def update(self, depth, cam_pos, cam_rot, base_y):
         self.base_y = float(base_y)
         d = np.asarray(depth, np.float32)
-        valid = np.isfinite(d) & (d > .05) & (d < max_depth-.01)
-        points = S.backproject(d, valid, cam_pos, cam_rot, stride=stride)
+        valid = np.isfinite(d) & (d > .05) & (d < MAX_DEPTH-.01)
+        points = S.backproject(d, valid, cam_pos, cam_rot, stride=STRIDE)
         self._projection = None
         if not len(points):
             return
@@ -68,13 +66,9 @@ class BodyMap(L.LocalMap):
             weight = int(old[idx])
             previous = self._centroids.get(key)
             self._centroids[key] = total/count if previous is None or weight == 0 else (previous*weight+total)/(weight+count)
-        # Observed free rays retain height, preventing a floor observed on one
-        # storey from certifying unseen space on a different storey.
         targets = points[::4]
         lengths = np.linalg.norm(targets-cam_pos, axis=1)
         samples = np.linspace(0., 1., max(2, int(np.ceil(lengths.max()/L.CELL))+1))
-        # Stop short of the measured surface. Current-frame hits are protected
-        # even if another ray clips the same voxel at a depth discontinuity.
         fractions = samples[None, :]*np.maximum(1-.15/np.maximum(lengths[:, None], 1e-6), 0.)
         rays = cam_pos+fractions[:, :, None]*(targets[:, None]-cam_pos)
         ij, z, ok = self._indices(rays.reshape(-1, 3))
@@ -94,7 +88,6 @@ class BodyMap(L.LocalMap):
         return tuple(a.copy() for a in self._projection)
 
     def bump(self, position, yaw):
-        # Keep collision feedback on the level where it was observed.
         super().bump(position, yaw)
         f = G.forward(yaw)
         side = np.array([-f[1], f[0]])
@@ -106,19 +99,15 @@ class BodyMap(L.LocalMap):
         self._projection = None
 
     def obstacle_points(self):
-        """Measured surface centroids in the body band (x, z), retaining sub-cell position precision. Depth only: bump
-        contact cells are left out (a third of them lie on open floor and they close most open routes)."""
-        return self._depth_points3()[:, [0, 2]]
-
-    def _depth_points3(self):
+        """Measured surface centroids (x, z) in the body band; bump contacts are left out."""
         if not self._centroids:
-            return np.zeros((0, 3))
+            return np.zeros((0, 2))
         keys = np.array(list(self._centroids), int)
         points = np.array(list(self._centroids.values()))
         local = keys-self._index_offset
         hits = self.hits[local[:, 0], local[:, 1], local[:, 2]]
         band = (points[:, 1] > self.base_y+self.obstacle_low) & (points[:, 1] < self.base_y+G.H_CAM)
-        return points[(hits >= 2) & band]
+        return points[(hits >= 2) & band][:, [0, 2]]
 
     def planning_grid(self, position, half=8., res=.025):
         return SurfaceGrid(self, position, half, res)
@@ -131,7 +120,7 @@ class SurfaceGrid:
         self.res = res
         self.n = 2*int(math.ceil(half/res))+1
         self.origin = np.asarray(position, float)-(self.n/2)*res
-        self.body_radius = S.AGENT_RADIUS+.01  # measurement/sampling allowance, separate from desired corridor margin
+        self.body_radius = S.AGENT_RADIUS+.01
         points = body.obstacle_points()
         keep = (np.abs(points-np.asarray(position)) <= half+1.).all(1)
         self.tree = cKDTree(points[keep]) if keep.any() else None

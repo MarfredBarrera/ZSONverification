@@ -1,12 +1,4 @@
-"""HTTP client for the Verifier's ``perception.server`` (no import from the perception package).
-
-    from nav.gate.client import ping, verify
-    ping(url)          # {ok, protocol, settings}; url e.g. http://zsonverification-dev-1:8770
-    reply = verify(url, rgb, mask, "chair", input_elevation=30.0)
-    reply["verdict"]["accepted"]
-
-Images are numpy RGB (HxWx3 uint8) and masks HxW (nonzero = object).
-"""
+"""HTTP client for ``perception.server``: ``ping(url)`` and ``verify(url, rgb, mask, target, request_id, timeout)``."""
 import base64
 import json
 import urllib.error
@@ -25,7 +17,7 @@ def _call(url, path, payload=None, timeout=10.0):
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read())
-    except urllib.error.HTTPError as error:  # 400/500 still carry {ok: false, error}
+    except urllib.error.HTTPError as error:
         return json.loads(error.read())
 
 
@@ -46,58 +38,13 @@ def encode_png(image):
     return base64.b64encode(data.tobytes()).decode("ascii")
 
 
-def decode_png(text):
-    """RGB array from a base64 image."""
-    data = np.frombuffer(base64.b64decode(text), dtype=np.uint8)
-    return cv2.cvtColor(cv2.imdecode(data, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
-
-
-def detect(url, rgb, target, min_score=0.3, request_id=None, timeout=60.0):
-    """POST /detect: SAM3 instances of ``target`` in ``rgb`` (look-alike words dropped), best first:
-    [(mask HxW bool, score)]. Raises on transport or server errors."""
-    payload = {"request_id": request_id, "target": target, "min_score": float(min_score),
-               "image": encode_png(cv2.cvtColor(np.ascontiguousarray(rgb), cv2.COLOR_RGB2BGR))}
-    reply = _call(url, "/detect", payload, timeout=timeout)
-    if not reply.get("ok"):
-        raise RuntimeError(f"perception server: {reply.get('error')}")
-    found = [(cv2.imdecode(np.frombuffer(base64.b64decode(c["mask"]), np.uint8), cv2.IMREAD_GRAYSCALE) > 0,
-              float(c["score"])) for c in reply["candidates"] if c["word"] == target]
-    return sorted(found, key=lambda item: -item[1])
-
-
-def verify(url, rgb, mask, target, input_elevation=0.0, vocabulary=None, request_id=None, timeout=120.0):
-    """POST /verify; returns {ok, verdict, view_image}. Raises on transport or server errors."""
+def verify(url, rgb, mask, target, request_id, timeout):
+    """POST /verify; returns {ok, verdict}. Raises on transport or server errors."""
     payload = {"protocol": PROTOCOL, "request_id": request_id, "target": target,
-               "input_elevation": float(input_elevation), "vocabulary": vocabulary,
+               "vocabulary": None,
                "image": encode_png(cv2.cvtColor(np.ascontiguousarray(rgb), cv2.COLOR_RGB2BGR)),
                "mask": encode_png(((np.asarray(mask) > 0) * 255).astype(np.uint8))}
     reply = _call(url, "/verify", payload, timeout=timeout)
-    if not reply.get("ok"):
-        raise RuntimeError(f"perception server: {reply.get('error')}")
-    return reply
-
-
-def verify_views(url, views, target, sam3="fallback", vocabulary=None, request_id=None, timeout=120.0,
-                 **variants):
-    """POST /verify_views (server selector d1 or jev): one decision over several views of one object,
-    nearest first. ``views``: [{rgb, mask, input_elevation, step, index, range_m, scores?, jev?}] (rgb
-    HxWx3 RGB, mask HxW nonzero on the object; ``scores``: SAM3 scores and ``jev``: raw JEV
-    probabilities the server returned for that view before, so it is judged only once). ``variants``: grid, grid_view, crop_small, forced2, forced2_min,
-    sam3_shortcut, grid_scores, forced (jev, jev_sam3). Returns {ok, verdict, grid_image}; raises on transport or
-    server errors."""
-    payload = {"protocol": PROTOCOL, "request_id": request_id, "target": target, "sam3": sam3,
-               "vocabulary": vocabulary, **variants, "views": []}
-    for view in views:
-        entry = {"image": encode_png(cv2.cvtColor(np.ascontiguousarray(view["rgb"]), cv2.COLOR_RGB2BGR)),
-                 "mask": encode_png(((np.asarray(view["mask"]) > 0) * 255).astype(np.uint8)),
-                 "input_elevation": float(view.get("input_elevation", 0.0)), "step": int(view["step"]),
-                 "index": int(view["index"]), "range_m": float(view["range_m"])}
-        if view.get("scores") is not None:
-            entry["scores"] = view["scores"]
-        if view.get("jev") is not None:
-            entry["jev"] = view["jev"]
-        payload["views"].append(entry)
-    reply = _call(url, "/verify_views", payload, timeout=timeout)
     if not reply.get("ok"):
         raise RuntimeError(f"perception server: {reply.get('error')}")
     return reply

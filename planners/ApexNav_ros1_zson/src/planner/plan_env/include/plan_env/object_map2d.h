@@ -57,11 +57,11 @@ struct DetectedObject {
 struct ObjectConfidenceInfo {
   int id;
   int best_label;
-  double confidence;    ///< Fused confidence for label 0 (the target class)
-  int observation_num;  ///< Frames the target class was observed in
-  Vector2d average;     ///< Cluster centroid
-  bool is_confident;    ///< Passes isConfidenceObject()
-  int verification;     ///< Perception gate: -1 rejected, 0 unverified, 1 accepted, 2 deferred, 3 under approach
+  double confidence;
+  int observation_num;
+  Vector2d average;
+  bool is_confident;
+  int verification;
 };
 
 struct Viewpoint2D {
@@ -89,7 +89,7 @@ struct ObjectCluster {
   int max_seen_count_;                   ///< Maximum observation count across all cells
   vector<Vector2d> good_cells_;          ///< High-confidence cells (frequently observed)
   int best_label_;                       ///< Most confident semantic label
-  int verification_ = 0;                 ///< Perception gate: -1 rejected, 0 unverified, 1 accepted, 2 deferred, 3 under approach
+  int verification_ = 0;
 
   /******* 3D Point Cloud Information *******/
   vector<pcl::shared_ptr<pcl::PointCloud<pcl::PointXYZ>>> clouds_;  ///< Point clouds per semantic
@@ -123,27 +123,19 @@ public:
   void setConfidenceThreshold(double val);
 
   void getAllConfidenceObjectClouds(pcl::shared_ptr<pcl::PointCloud<pcl::PointXYZ>>& object_clouds);
-  // ids (optional) receives the cluster id of each returned cloud, -1 for the
-  // extreme "others" cloud. Rejected clusters (verification_ == -1) are skipped.
   void getTopConfidenceObjectCloud(
       vector<pcl::shared_ptr<pcl::PointCloud<pcl::PointXYZ>>>& top_object_clouds,
       bool limited_confidence = true, bool extreme = false, vector<int>* ids = nullptr);
   void getObjectConfidences(
       vector<ObjectConfidenceInfo>& infos, double& min_confidence, int& min_observation_num);
   bool setVerification(int id, int state);
-  // The cluster's good cells (all cells while it has none) as a cloud; empty for an unknown or rejected id
   pcl::shared_ptr<pcl::PointCloud<pcl::PointXYZ>> getObjectCloud(int id) const;
   int getVerification(int id) const;
-  // Perception gate. With it on, the extreme "others" cloud (all clusters, mostly other classes) is never a target
   void setVerificationEnabled(bool enabled) { verification_enabled_ = enabled; }
-  // Nearest non-rejected cluster with target-label confidence > 0 and a cell within max_dist of pos, else -1
   int nearestCluster(const Vector2d& pos, double max_dist) const;
-  // Positions verified without a cluster (stop backstop): accepted ones need no second check, rejected ones are
-  // cut out of over-depth target clouds
   void acceptPosition(const Vector2d& pos) { accepted_positions_.push_back(pos); }
   bool isAcceptedPosition(const Vector2d& pos, double radius) const;
   void suppressPosition(const Vector2d& pos) { suppressed_positions_.push_back(pos); }
-  // The gate saw a new view of a cluster under approach (state 3); the FSM takes it once to end the approach early
   void markApproachView(int id) { approach_views_.insert(id); }
   bool takeApproachView(int id) { return approach_views_.erase(id) > 0; }
   pcl::shared_ptr<pcl::PointCloud<pcl::PointXYZ>> withoutSuppressed(
@@ -213,7 +205,6 @@ private:
   double resolution_;        ///< Grid resolution in meters
   double leaf_size_;         ///< Voxel size for point cloud downsampling
 
-  // Perception gate (the object map is rebuilt per episode: ExplorationFSM::init)
   bool verification_enabled_ = false;
   vector<Vector2d> accepted_positions_, suppressed_positions_;
   std::set<int> approach_views_;

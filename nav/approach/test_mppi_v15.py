@@ -1,6 +1,5 @@
-"""python -m unittest nav.approach.test_mppi_v15 (no Habitat needed). Closed-loop MppiV15 (with its closer warm start) on
-a synthetic box, kinematic agent: the action strings were produced by the planner before it was flattened out of
-the mppi.py class chain (V2..V10), so they pin its behaviour."""
+"""python -m unittest nav.approach.test_mppi_v15 (no Habitat needed): closed-loop MppiV15 on a synthetic box with a
+kinematic agent; the recorded action strings pin the planner's behaviour."""
 import math
 import unittest
 from unittest import mock
@@ -23,12 +22,11 @@ def run(start=(0.0, 3.5), yaw0=0.3, wall=False, steps=40):
         hm.seen[:] = True
         ij, ok = hm.cells(np.stack([np.full(41, 0.2), np.linspace(-0.5, 2.5, 41)], 1))
         for di in (0, 1):
-            hm.top[ij[ok, 0] + di, ij[ok, 1]] = 1.0
             hm.low[ij[ok, 0] + di, ij[ok, 1]] = 1.0
     lm = L.LocalMap(hm)
-    pf = L.LocalPathfinder(lm, 0.0)
+    pf = L.LocalPathfinder(lm)
     policy = MppiV15()
-    policy.reset({"sim": object()})
+    policy.reset(object())
     depth = np.full((480, 640), 4.0, np.float32)
     mask = np.zeros((480, 640), bool)
     mask[200:300, 280:360] = True
@@ -40,7 +38,7 @@ def run(start=(0.0, 3.5), yaw0=0.3, wall=False, steps=40):
             rot = np.array([[math.cos(yaw), 0, math.sin(yaw)], [0, 1, 0], [-math.sin(yaw), 0, math.cos(yaw)]])
             hm.update(depth, mask, np.array([position[0], 0.88, position[2]]), rot)
             lm.set_object(pts)
-            obs = Observation(step, position, yaw, None, depth, mask, pts, pf, hm, 0.3, 0.0, [], steps - step, False,
+            obs = Observation(position, yaw, depth, mask, pts, pf, 0.0, [], steps - step, False,
                               {"target": "chair", "p_consistent": 0.5})
             action = policy.act(obs)
             out += LETTER[action]

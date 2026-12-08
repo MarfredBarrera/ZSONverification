@@ -1,13 +1,8 @@
-"""Ground-truth logging helpers shared by the gate and the host planner's recorder (filename slugs, and the semantic-mask
-overlap of a detection with the ObjectNav goals)."""
+"""Ground-truth logging helpers shared by the gate and the planners' recorders."""
 
 
 def slugify_label(label):
-    """Turn a target category into a filename-safe token.
-
-    Categories may list alternatives and contain spaces, e.g.
-    "table | dining table | coffee table | desk" -> "table".
-    """
+    """A filename-safe token for a target category ("table | desk" -> "table")."""
     primary = str(label).split("|")[0].strip().lower()
     slug = "".join(c if c.isalnum() else "_" for c in primary).strip("_")
     while "__" in slug:
@@ -16,13 +11,7 @@ def slugify_label(label):
 
 
 def semantic_goal_overlap(instances, goal_object_ids, min_overlap=0.5):
-    """Compare one detector-mask semantic summary against ObjectNav goals.
-
-    The evidence is deliberately pixel-weighted: an incidental sliver of a
-    goal object inside a loose detector mask must not turn a wrong-object
-    commitment into a correct-instance commitment.  ``instances`` is the
-    compact structure returned by :func:`semantic_instances_for_masks`.
-    """
+    """Pixel-weighted overlap of a detection's semantic instances with the ObjectNav goal ids."""
     if instances is None:
         return None
     goal_ids = {str(object_id) for object_id in goal_object_ids if object_id is not None}

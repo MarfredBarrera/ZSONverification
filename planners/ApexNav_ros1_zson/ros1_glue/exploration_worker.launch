@@ -1,6 +1,5 @@
 <launch>
-  <!-- upstream exploration.launch, with a private LKH work dir per worker (upstream's tsp_dir is a shared package
-       folder and the solver writes fixed file names there). Later params override the include's. -->
+  <!-- upstream exploration.launch with a private LKH work dir per worker -->
   <arg name="tsp_dir"/>
   <arg name="verification_gate" default="false"/>
   <arg name="verification_approach" default="false"/>

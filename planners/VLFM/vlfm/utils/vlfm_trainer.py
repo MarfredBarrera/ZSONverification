@@ -99,13 +99,12 @@ class VLFMTrainer(PPOTrainer):
         self._init_envs(config, is_eval=True)
 
         self._agent = self._create_agent(None)
-        zson = getattr(self._agent.actor_critic, "_zson", None)  # opt-in verification step (zson_adapter.py)
+        zson = getattr(self._agent.actor_critic, "_zson", None)
         if zson is not None:
-            # the step reads the agent body: needs the in-process env (HABITAT_ENV_DEBUG=1, ThreadedVectorEnv)
             zson.sim = self.envs.call_at(0, "unwrapped").habitat_env.sim
-        rec = getattr(self._agent.actor_critic, "_rec", None)  # episode recorder (zson_record.py)
+        rec = getattr(self._agent.actor_critic, "_rec", None)
         if rec is not None:
-            rec.sim = self.envs.call_at(0, "unwrapped").habitat_env.sim   # needs HABITAT_ENV_DEBUG=1
+            rec.sim = self.envs.call_at(0, "unwrapped").habitat_env.sim
             rec.success_distance = config.habitat.task.measurements.success.success_distance
         action_shape, discrete_actions = get_action_space_info(self._agent.policy_action_space)
 
@@ -172,7 +171,7 @@ class VLFMTrainer(PPOTrainer):
         while len(stats_episodes) < (number_of_eval_episodes * evals_per_ep) and self.envs.num_envs > 0:
             current_episodes_info = self.envs.current_episodes()
             if rec is not None:
-                rec.episode = self.envs.call_at(0, "current_episode", {"all_info": True})  # with goals
+                rec.episode = self.envs.call_at(0, "current_episode", {"all_info": True})
 
             with inference_mode():
                 action_data = self._agent.actor_critic.act(

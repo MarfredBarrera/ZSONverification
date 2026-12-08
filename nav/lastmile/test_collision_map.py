@@ -14,7 +14,6 @@ class CollisionMapTest(unittest.TestCase):
         with patch.object(G.S, "backproject", return_value=points):
             hm.update(np.ones((4, 4)), np.zeros((4, 4), bool), np.array([0., .88, 0.]), np.eye(3))
         ij, _ = hm.cells(np.array([1., 0.]))
-        self.assertAlmostEqual(hm.top[tuple(ij)], 1.2, places=5)
         self.assertAlmostEqual(hm.low[tuple(ij)], .5, places=5)
         hm2 = G.HeightMap(np.zeros(2), 0., body_top=.88)
         with patch.object(G.S, "backproject", return_value=points[points[:, 1] > 1.]):
@@ -90,8 +89,6 @@ class BodyMapTest(unittest.TestCase):
         m = BodyMap(G.HeightMap(np.zeros(2), 0., half=4.), 0.)
         self.update_points(m, [[.05, .55, -1.05]]*2, 0.)
         self.assertTrue(m.grids()[0][m.cell([.05, -1.05])])
-        # A later view observes a farther surface on that ray. The earlier hit
-        # cannot remain an immutable wall after measured free-space evidence.
         self.update_points(m, [[.10, .22, -2.10]]*2, 0.)
         self.assertFalse(m.grids()[0][m.cell([.05, -1.05])])
         self.assertTrue(m.grids()[0][m.cell([.10, -2.10])])
@@ -100,8 +97,6 @@ class BodyMapTest(unittest.TestCase):
         m = self.mapping()
         self.update_points(m, [[.515, .5, .02]]*3, 0.)
         fine = m.planning_grid([0., 0.], half=1., res=.025)
-        # The real surface is 21.6 cm away: the 18 cm body plus 1 cm
-        # measurement allowance fits, although a 10 cm cell's inflated proxy does not.
         self.assertGreater(float(fine.clearance_at([.30, 0.])), .02)
 
     def test_surface_centroids_survive_extent_growth(self):

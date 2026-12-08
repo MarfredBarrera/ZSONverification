@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Download the SAM3 checkpoint to the shared data mount; never bake it into the image.
-# JEV-27B-VL: NAS /ICONAS/users/marfred/models, quantized once with `python -m perception.jev quantize`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,3 +10,4 @@ docker compose run --rm dev sam3d-env core bash -c "
   test -f '$sam3_target/sam3.pt'
 "
 echo "SAM3 checkpoint available under $sam3_target"
+echo "JEV-27B-VL: place the release in /data/models/JEV-27B-VL, then run: python -m perception.jev quantize /data/models/JEV-27B-VL /data/models/JEV-27B-VL-int8"

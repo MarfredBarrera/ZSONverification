@@ -5,12 +5,7 @@
 #include <cstdint>
 #include <iostream>
 #include <vector>
-#include <trajectory_manager/optimizer.h>
-
-// Undefine uint macro from optimizer.h to avoid conflict with OpenCV
-#ifdef uint
-#undef uint
-#endif
+#include <string>
 
 namespace apexnav_planner {
 
@@ -76,7 +71,7 @@ struct FSMData {
   // FSM data
   bool trigger_, have_odom_, have_confidence_;
   bool have_finished_;
-  std::vector<string> state_str_;
+  std::vector<std::string> state_str_;
   std::vector<Eigen::Vector2d> traveled_path_;
 
   // odometry state
@@ -102,31 +97,25 @@ struct FSMData {
   std::vector<Eigen::Vector3d> stucking_points_;
 
   Eigen::Vector2d local_pos_;
-  LocalTrajectory newest_traj_;  // Store latest planned trajectory
 
-  // Perception gate (verification.enabled). A replan right after a verdict happens at the same pose, which the stuck
-  // detectors would read as a failed forward step, so they are skipped once
   bool skip_stuck_check_once_;
-  uint32_t verify_seq_;     // seq of the pending request
-  int last_expl_result_;    // EXPL_RESULT of the latest planNextBestPoint
-  double verify_start_;     // node clock (s) when it was sent
-  int verify_cluster_id_;   // cluster it asks about; -1: a bare position (stop backstop)
+  uint32_t verify_seq_;
+  int last_expl_result_;
+  double verify_start_;
+  int verify_cluster_id_;
   Eigen::Vector2d verify_pos_;
-  bool verify_at_stop_;     // sent by the stop backstop
+  bool verify_at_stop_;
 
-  // Perception gate approach (state 3, verification.approach): the cluster is the planner's forced target
-  // (ExplorationManager::forced_cluster_id_) and the usual object navigation drives there; a new view on the way,
-  // the arrival, or a failure goes back to the gate
   bool ap_active_;
   int ap_cluster_id_, ap_approach_id_;
-  int ap_steps_, ap_max_steps_;  // actions taken in this approach / allowed
-  Eigen::Vector2d ap_object_;    // object point of the approach (evidence centroid), for the log
-  Eigen::Vector2d ap_camera_;    // camera of the evidence view that issued the approach
-  bool ap_standoff_;             // the approach arrived at the standoff, not at the object
-  bool verify_arrival_;          // the pending request is the approach's arrival (at the stop)
-  int verify_approach_id_;       // the pending request is about this approach (0: ordinary)
-  int ap_face_turns_;            // turns toward the object after reaching it
-  bool stop_face_pending_;       // the backstop turned to face the object; verify at the next step
+  int ap_steps_, ap_max_steps_;
+  Eigen::Vector2d ap_object_;
+  Eigen::Vector2d ap_camera_;
+  bool ap_standoff_;
+  bool verify_arrival_;
+  int verify_approach_id_;
+  int ap_face_turns_;
+  bool stop_face_pending_;
 };
 
 struct FSMParam {
@@ -181,11 +170,7 @@ struct ExplorationData {
   Eigen::Vector2d next_local_pos_;  // Local target position along path
   std::vector<Eigen::Vector2d> next_best_path_;
   std::vector<Eigen::Vector2d> tsp_tour_;
-  // Object cluster the last SEARCH_* result navigates to; -1 for exploration, over-depth targets and the extreme
-  // "others" cloud
   int target_cluster_id_;
-  // Nearest point of the target object (next_pos_ is the approach point 0.5-0.85 m away); the stop backstop
-  // verifies what is there
   Eigen::Vector2d target_object_pos_;
 };
 

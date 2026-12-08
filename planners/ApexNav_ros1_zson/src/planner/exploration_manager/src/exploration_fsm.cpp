@@ -21,14 +21,13 @@ void ExplorationFSM::init(ros::NodeHandle& nh)
 
   state_ = ROS_STATE::INIT;
   awaited_step_ = 0;
-  lockstep = false;  // every episode starts asynchronous (the simulator switches it)
+  lockstep = false;
   lockstep_off_step_ = -1;
 
-  /* Perception gate (off = exact upstream) */
   nh.param("verification/enabled", verification_enabled_, false);
   nh.param("verification/timeout_s", verification_timeout_s_, 300.0);
   bool approach = false;
-  nh.param("verification/approach", approach, false);  // gate state 3 and the backstop's face-the-object turn
+  nh.param("verification/approach", approach, false);
   approach_enabled_ = verification_enabled_ && approach;
   expl_manager_->object_map2d_->setVerificationEnabled(verification_enabled_);
   auto map_ros = expl_manager_->sdf_map_->mapROS();
@@ -55,7 +54,6 @@ void ExplorationFSM::init(ros::NodeHandle& nh)
   verify_result_sub_ = nh.subscribe(
       "/object/verification_result", 10, &ExplorationFSM::verificationResultCallback, this);
   if (lockstep_enabled_) {
-    // (the odometry of a lockstep phase comes with its StepObservations)
     map_ros->setStepHook([this](const nav_msgs::Odometry& odom, int) {
       odometryCallback(boost::make_shared<nav_msgs::Odometry>(odom));
       finishLockstepOff();
@@ -90,9 +88,6 @@ void ExplorationFSM::odometryAsyncCallback(const nav_msgs::OdometryConstPtr& msg
     odometryCallback(msg);
 }
 
-// The next action: with the gate off an Int32 on /habitat/plan_action (upstream); with it on a StepAction, tagged
-// with the step it was planned from (lockstep) and with the planner's target, which the simulator's split navigator
-// reads
 void ExplorationFSM::publishAction(int action)
 {
   if (!verification_enabled_) {
@@ -127,9 +122,6 @@ void ExplorationFSM::actionFinishStepCallback(const std_msgs::Int32ConstPtr& msg
   transitState(PLAN_ACTION, "Habitat Finish Action (lockstep)");
 }
 
-// The simulator switches lockstep on (adopt its step as the last integrated one) or off. Off is the barrier: it
-// completes once the map has integrated the last lockstep step (a later one is a protocol error), and the echo then
-// tells the simulator that async may resume.
 void ExplorationFSM::lockstepSwitchCallback(const plan_env::LockstepSwitchConstPtr& msg)
 {
   auto map_ros = expl_manager_->sdf_map_->mapROS();
@@ -156,7 +148,7 @@ void ExplorationFSM::finishLockstepOff()
     return;
   int last = lastProcessedStep();
   if (last < lockstep_off_step_)
-    return;  // the step is still on its way: the step hook calls this again
+    return;
   if (last > lockstep_off_step_) {
     ROS_FATAL("[lockstep] off at step %d, but step %d is integrated", lockstep_off_step_, last);
     std::exit(1);
@@ -177,7 +169,6 @@ void ExplorationFSM::FSMCallback(const ros::TimerEvent& e)
   std_msgs::Int32 ros_state_msg;
   ros_state_msg.data = state_;
   ros_state_pub_.publish(ros_state_msg);
-  // lockstep: plan only from a map that has integrated the step just finished
   if (lockstep && state_ == ROS_STATE::PLAN_ACTION && lastProcessedStep() < awaited_step_) {
     exec_timer_.start();
     return;
@@ -230,20 +221,16 @@ void ExplorationFSM::FSMCallback(const ros::TimerEvent& e)
       }
       else if (fd_->ap_active_ && !fd_->stop_face_pending_ &&
                expl_manager_->object_map2d_->takeApproachView(fd_->ap_cluster_id_)) {
-        // Approach: the gate saw a new view of the cluster (passed with this step); ask now
         updateFrontierAndObject();
         endApproach(4, "new view");
       }
       else if (fd_->stop_face_pending_) {
-        // The backstop turned to face the stop target last step: verify that fresh view
-        // (nothing else was planned since, so the stop target is unchanged)
         fd_->stop_face_pending_ = false;
         updateFrontierAndObject();
         fd_->final_result_ = FINAL_RESULT::REACH_OBJECT;
         int stop_cluster = -1;
         Vector2d stop_pos;
         if (fd_->ap_active_) {
-          // A new view while turning is the arrival's own view: one request (status 1)
           expl_manager_->object_map2d_->takeApproachView(fd_->ap_cluster_id_);
           if (!faceTurn())
             endApproach(1, "arrived, facing the object");
@@ -264,19 +251,14 @@ void ExplorationFSM::FSMCallback(const ros::TimerEvent& e)
         ROS_INFO_THROTTLE(
             10.0, "[Calculating Time] Planning process time = %.3f s", call_action_planner_time);
 
-        // An unverified target cluster must pass the perception gate before the agent heads for it (and could stop
-        // at it); the action stays held
         int stop_cluster = -1;
         Vector2d stop_pos;
         if (fd_->ap_active_ && checkApproach()) {
-          // the approach ended (or turns to face the object): handled
         }
         else if (needsVerification())
           requestVerification(expl_manager_->ed_->target_cluster_id_,
               expl_manager_->ed_->target_object_pos_, false);
         else if (needsStopVerification(stop_cluster, stop_pos)) {
-          // Approach mode: first one turn to face the object, so the stop is judged on a view of it (the stop stays
-          // the target; the next step verifies)
           int turn = ACTION::MOVE_FORWARD;
           if (approach_enabled_ && !facing(expl_manager_->ed_->target_object_pos_, turn)) {
             ROS_WARN("[Verification] backstop: turning to face the object first");
@@ -307,8 +289,6 @@ void ExplorationFSM::FSMCallback(const ros::TimerEvent& e)
     }
 
     case ROS_STATE::WAIT_VERIFICATION: {
-      // Nothing is published until the verdict arrives (verificationResultCallback). Timing must never decide a
-      // verdict: no fail-open on a missing one, in either step mode
       double waited = ros::Time::now().toSec() - fd_->verify_start_;
       if (waited > verification_timeout_s_) {
         ROS_FATAL("[Verification] no verdict within %.0f s: aborting instead of failing open", verification_timeout_s_);
@@ -320,7 +300,6 @@ void ExplorationFSM::FSMCallback(const ros::TimerEvent& e)
   exec_timer_.start();
 }
 
-// Publish the planning verdict and move on: act, or end the episode
 void ExplorationFSM::finishPlanning()
 {
   std_msgs::Int32 expl_state_msg;
@@ -333,8 +312,6 @@ void ExplorationFSM::finishPlanning()
     transitState(ROS_STATE::FINISH, "FSM");
 }
 
-// Not while escaping a wedge: the escape actions go first, the request comes once they are over
-// (an approach would otherwise replace the escape)
 bool ExplorationFSM::needsVerification()
 {
   int id = expl_manager_->ed_->target_cluster_id_;
@@ -343,18 +320,12 @@ bool ExplorationFSM::needsVerification()
          expl_manager_->object_map2d_->getVerification(id) == 0;
 }
 
-// Approach actions are not ApexNav's own steps: its stuck counters restart when an approach starts and
-// when it ends, so only ApexNav's own failed steps can end an episode as STUCKING
 void ExplorationFSM::resetStuckCounters()
 {
   fd_->stucking_action_count_ = 0;
   fd_->stucking_next_pos_count_ = 0;
 }
 
-// Backstop at the stop itself: every stop path (incl. over-depth targets, which
-// have no cluster) must end at something the gate accepted. Returns false when
-// the stop is covered; otherwise sets cluster_id (the nearest non-rejected
-// cluster to the target object, or -1 for a bare position) and pos
 bool ExplorationFSM::needsStopVerification(int& cluster_id, Vector2d& pos)
 {
   if (!verification_enabled_ || fd_->final_result_ != FINAL_RESULT::REACH_OBJECT)
@@ -362,8 +333,7 @@ bool ExplorationFSM::needsStopVerification(int& cluster_id, Vector2d& pos)
   auto ed = expl_manager_->ed_;
   auto obj_map = expl_manager_->object_map2d_;
   if (ed->target_cluster_id_ >= 0 && obj_map->getVerification(ed->target_cluster_id_) == 1)
-    return false;  // the usual path: the target cluster was verified before the approach
-  // A deferred cluster (2) is verified again here, from the stop
+    return false;
   pos = ed->target_object_pos_;
   cluster_id = obj_map->nearestCluster(pos, FSMConstants::STOP_MATCH_DISTANCE);
   if (cluster_id >= 0)
@@ -371,9 +341,6 @@ bool ExplorationFSM::needsStopVerification(int& cluster_id, Vector2d& pos)
   return !obj_map->isAcceptedPosition(pos, FSMConstants::STOP_MATCH_DISTANCE);
 }
 
-// approach_id 0: an ordinary request; else the outcome of that approach (viewpoint_status
-// 1 arrived and facing the object, 2 no object path / target lost, 3 aborted (budget),
-// 4 a new view on the way)
 void ExplorationFSM::requestVerification(
     int cluster_id, const Vector2d& pos, bool at_stop, int approach_id, int viewpoint_status)
 {
@@ -386,7 +353,7 @@ void ExplorationFSM::requestVerification(
   if (approach_id > 0) {
     msg.approach_id = approach_id;
     msg.viewpoint_status = viewpoint_status;
-    msg.viewpoint_x = static_cast<float>(fd_->odom_pos_(0));  // where the agent is
+    msg.viewpoint_x = static_cast<float>(fd_->odom_pos_(0));
     msg.viewpoint_y = static_cast<float>(fd_->odom_pos_(1));
     msg.approach_steps = fd_->ap_steps_;
   }
@@ -399,8 +366,6 @@ void ExplorationFSM::requestVerification(
   for (const auto& info : infos) {
     if (info.id != cluster_id)
       continue;
-    // At the stop, keep the stop position: Python matches evidence to where the
-    // agent is about to stop, not to the (possibly large) cluster's average
     if (!at_stop) {
       msg.centroid_x = static_cast<float>(info.average(0));
       msg.centroid_y = static_cast<float>(info.average(1));
@@ -421,20 +386,11 @@ void ExplorationFSM::requestVerification(
   transitState(ROS_STATE::WAIT_VERIFICATION, "FSM");
 }
 
-// Apply a verdict on the pending request. Accepted : carry out the
-// action already planned (approach, or the stop). Deferred: carry out the approach;
-// the stop backstop asks again (at a stop, deferred counts as rejected). Rejected: drop the cluster (or
-// cut the position out of over-depth targets) and replan from the same pose as
-// if it had never been detected. Approach re-requests: accepted on the way -> replan (the
-// cluster stays the forced target, so the agent goes on to it and stops); accepted on
-// arrival -> stop; rejected -> drop the forced target and replan
 void ExplorationFSM::finishVerification(int state)
 {
   int id = fd_->verify_cluster_id_;
   auto obj_map = expl_manager_->object_map2d_;
   bool approach = fd_->verify_approach_id_ > 0, arrival = fd_->verify_arrival_;
-  // Accepted at the standoff: not at the object yet, so ApexNav's object navigation goes on to it
-  // (as after an accept on the way) and stops there; the accepted cluster is not asked again
   bool standoff = arrival && fd_->ap_standoff_;
   fd_->ap_standoff_ = false;
   fd_->verify_approach_id_ = 0;
@@ -444,7 +400,7 @@ void ExplorationFSM::finishVerification(int state)
     resetStuckCounters();
     if (state != 1) {
       expl_manager_->forced_cluster_id_ = -1;
-      fd_->stop_face_pending_ = false;  // a rejected approach is not verified at the stop
+      fd_->stop_face_pending_ = false;
     }
   }
   if (state == 2 && (id < 0 || fd_->verify_at_stop_))
@@ -453,7 +409,6 @@ void ExplorationFSM::finishVerification(int state)
     obj_map->setVerification(id, state);
   else if (state == 1)
     obj_map->acceptPosition(fd_->verify_pos_);
-  // A rejected stop must not be re-targeted through the over-depth cloud either
   if (state != 1 && (id < 0 || fd_->verify_at_stop_))
     obj_map->suppressPosition(fd_->verify_pos_);
   ROS_WARN("[Verification] cluster %d %s%s", id,
@@ -464,9 +419,8 @@ void ExplorationFSM::finishVerification(int state)
     finishPlanning();
     return;
   }
-  if (state == 1) {  // accepted on the way (or at the standoff): plan this step anew, toward the object
+  if (state == 1) {
     if (standoff) {
-      // callActionPlanner's reach check runs only in SEARCH_OBJECT
       fd_->final_result_ = FINAL_RESULT::SEARCH_OBJECT;
       ROS_WARN("[Verification] accepted at the standoff: going on to the object");
     }
@@ -474,8 +428,6 @@ void ExplorationFSM::finishVerification(int state)
     transitState(ROS_STATE::PLAN_ACTION, "Verification");
     return;
   }
-  // Without this the reach check in callActionPlanner could stop at the
-  // rejected cluster's next_pos_
   fd_->final_result_ = FINAL_RESULT::EXPLORE;
   fd_->skip_stuck_check_once_ = true;
   transitState(ROS_STATE::PLAN_ACTION, "Verification");
@@ -485,8 +437,6 @@ void ExplorationFSM::verificationResultCallback(
     const plan_env::VerificationResultConstPtr& msg)
 {
   auto obj_map = expl_manager_->object_map2d_;
-  // state 0 reopens a rejected cluster (Python's re-check cooldown passed); for a cluster
-  // under approach (3) it says a new view of it arrived
   if (msg->state == 0) {
     int verification = obj_map->getVerification(msg->cluster_id);
     if (verification == -1) {
@@ -507,47 +457,38 @@ void ExplorationFSM::verificationResultCallback(
         msg->cluster_id);
     return;
   }
-  // state 3: insufficient view; approach the cluster (or keep approaching it)
   if (msg->state == 3) {
     if (!approach_enabled_ || msg->cluster_id < 0 || fd_->verify_at_stop_) {
       ROS_ERROR("[Verification] protocol error: state 3 for cluster %d%s (approach %s)",
           msg->cluster_id, fd_->verify_at_stop_ ? " at the stop" : "", approach_enabled_ ? "on" : "off");
-      std::exit(1);  // (never fails open)
+      std::exit(1);
     }
     startApproach(*msg);
     return;
   }
-  if (msg->resume_step > 0) {  // the gate approached the object itself (approach_planner): replan from here
+  if (msg->resume_step > 0) {
     finishExternalApproach(msg->state == 1 ? 1 : -1, msg->resume_step);
     return;
   }
   finishVerification(msg->state == 1 || msg->state == 2 ? msg->state : -1);
 }
 
-// The verdict after the gate drove the agent itself (VerificationResult.resume_step: its approach and, after an
-// accept, its own last mile to the object): the agent stands elsewhere now, so the action planned before the
-// request is dropped. Plan anew once the map has integrated every step the gate took. An accept reaches the
-// planner only when the gate's last mile gave up far from the object: the cluster is accepted but not a forced
-// target, so ApexNav's own selection may go on to it or drop it if it is unreachable; on reject it is dropped
-// as usual. The gate's steps were not ApexNav's: its stuck counters restart.
 void ExplorationFSM::finishExternalApproach(int state, int resume_step)
 {
   int id = fd_->verify_cluster_id_;
   awaited_step_ = std::max(awaited_step_, resume_step);
-  finishVerification(state);  // map bookkeeping; a reject already replans (PLAN_ACTION)
+  finishVerification(state);
   resetStuckCounters();
   if (state == 1) {
     if (id >= 0 && expl_manager_->forced_cluster_id_ == id)
       expl_manager_->forced_cluster_id_ = -1;
     fd_->stop_face_pending_ = false;
-    fd_->final_result_ = FINAL_RESULT::EXPLORE;  // no reach check against a next_pos_ planned elsewhere
+    fd_->final_result_ = FINAL_RESULT::EXPLORE;
     fd_->skip_stuck_check_once_ = true;
     transitState(ROS_STATE::PLAN_ACTION, "Verification (external approach)");
   }
 }
 
-// True when the robot faces ``point`` (within ACTION_ANGLE / 1.9); else ``turn`` is the
-// turn toward it
 bool ExplorationFSM::facing(const Vector2d& point, int& turn)
 {
   Vector2d pos(fd_->odom_pos_(0), fd_->odom_pos_(1));
@@ -558,7 +499,6 @@ bool ExplorationFSM::facing(const Vector2d& point, int& turn)
   return turn == ACTION::MOVE_FORWARD;
 }
 
-// True when ``point`` is within ``tolerance`` (rad) of the heading; else ``turn`` turns toward it
 bool ExplorationFSM::facingWithin(const Vector2d& point, double tolerance, int& turn)
 {
   Vector2d pos(fd_->odom_pos_(0), fd_->odom_pos_(1));
@@ -573,9 +513,6 @@ bool ExplorationFSM::facingWithin(const Vector2d& point, double tolerance, int& 
   return false;
 }
 
-// Approach arrival: one more turn toward the object when it is not within +-15 deg of the
-// heading, at most APPROACH_MAX_FACE_TURNS times and within the step budget. True when a
-// turn was planned (the next step comes back here through stop_face_pending_)
 bool ExplorationFSM::faceTurn()
 {
   int turn = ACTION::MOVE_FORWARD;
@@ -593,11 +530,6 @@ bool ExplorationFSM::faceTurn()
   return true;
 }
 
-// Gate state 3: the cluster becomes the planner's forced target and ApexNav's own object
-// navigation (searchObjectPath, per-step replanning) drives toward it. After an ordinary
-// request the held action already heads for it (it was planned for this cluster), so it is
-// carried out as the approach's first action; after a re-request (a new view that was still
-// insufficient) the approach goes on and this step is planned anew
 void ExplorationFSM::startApproach(const plan_env::VerificationResult& msg)
 {
   bool resume = fd_->verify_approach_id_ > 0;
@@ -616,8 +548,8 @@ void ExplorationFSM::startApproach(const plan_env::VerificationResult& msg)
   if (!resume) fd_->ap_camera_ = Vector2d(msg.camera_x, msg.camera_y);
   expl_manager_->forced_cluster_id_ = msg.cluster_id;
   auto obj_map = expl_manager_->object_map2d_;
-  obj_map->setVerification(msg.cluster_id, 3);  // under approach: one cluster at a time
-  obj_map->takeApproachView(msg.cluster_id);    // drop any stale mark
+  obj_map->setVerification(msg.cluster_id, 3);
+  obj_map->takeApproachView(msg.cluster_id);
   publishObjectFusionState();
   Vector2d pos(fd_->odom_pos_(0), fd_->odom_pos_(1));
   ROS_WARN("[Verification] cluster %d approach %d %s: object (%.2f, %.2f) %.2f m away, evidence camera "
@@ -628,42 +560,32 @@ void ExplorationFSM::startApproach(const plan_env::VerificationResult& msg)
   if (!resume && fd_->final_result_ == FINAL_RESULT::SEARCH_OBJECT &&
       expl_manager_->ed_->target_cluster_id_ == msg.cluster_id && msg.max_steps > 0) {
     fd_->ap_steps_ = 1;
-    finishPlanning();  // the held action, toward this cluster
+    finishPlanning();
     return;
   }
-  fd_->skip_stuck_check_once_ = true;  // no step was taken since the last plan
+  fd_->skip_stuck_check_once_ = true;
   transitState(ROS_STATE::PLAN_ACTION, "Approach");
 }
 
-// After callActionPlanner during an approach: true when the approach ended here (arrival,
-// no object path, budget) or the agent turns to face the object first; false to carry out
-// the planned action as one more approach action
 bool ExplorationFSM::checkApproach()
 {
   auto ed = expl_manager_->ed_;
-  // Arrival: the object reached, or (standoff) within APPROACH_STANDOFF of its nearest point
-  // and APPROACH_MIN_GAIN closer to it than the evidence camera, so a nearby object on
-  // furniture is not judged from below with its top out of the frame
   Vector2d pos(fd_->odom_pos_(0), fd_->odom_pos_(1));
   bool standoff = ed->target_cluster_id_ == fd_->ap_cluster_id_ &&
       (ed->target_object_pos_ - pos).norm() <= FSMConstants::APPROACH_STANDOFF &&
       (fd_->ap_object_ - pos).norm() <= (fd_->ap_camera_ - fd_->ap_object_).norm() - FSMConstants::APPROACH_MIN_GAIN;
   if (fd_->final_result_ == FINAL_RESULT::REACH_OBJECT || standoff) {
     if (standoff && fd_->final_result_ != FINAL_RESULT::REACH_OBJECT) {
-      // The planned step is not taken: the approach ends here (as REACH_OBJECT would)
       fd_->final_result_ = FINAL_RESULT::REACH_OBJECT;
       fd_->ap_standoff_ = true;
       ROS_WARN("[Verification] approach: within %.1f m of the object (standoff)",
           FSMConstants::APPROACH_STANDOFF);
     }
-    // Turn (budget permitting) until the object is in view, then verify (stop_face_pending_)
     if (!faceTurn())
       endApproach(1, "arrived, facing the object");
     return true;
   }
   if (fd_->final_result_ == FINAL_RESULT::STUCKING) {
-    // Stuck within the approach: it ends as aborted (the gate decides; no evidence -> deferred) and the
-    // episode goes on, the stuck counters restarted (finishVerification), so ApexNav's own escape logic runs
     endApproach(3, "stuck");
     return true;
   }
@@ -680,7 +602,6 @@ bool ExplorationFSM::checkApproach()
   return false;
 }
 
-// The approach is over for now: the gate decides (arrival: on the fresh view at the stop)
 void ExplorationFSM::endApproach(int status, const char* reason)
 {
   fd_->ap_active_ = false;
@@ -715,8 +636,6 @@ int ExplorationFSM::callActionPlanner()
   Eigen::Vector2d last_pos = Eigen::Vector2d(fd_->last_start_pos_(0), fd_->last_start_pos_(1));
   double current_yaw = fd_->start_yaw_(0);
   fd_->last_start_pos_ = fd_->start_pt_;
-  // Replanning after a rejected target: the pose did not change, which the stuck detectors below must not count as
-  // a failed step
   bool after_rejection = fd_->skip_stuck_check_once_;
   fd_->skip_stuck_check_once_ = false;
 
@@ -822,7 +741,7 @@ int ExplorationFSM::callActionPlanner()
     fd_->dormant_frontier_flag_ = false;
   }
   else if (fd_->final_result_ == FINAL_RESULT::EXPLORE && !frontier_change_flag && !after_rejection)
-    fd_->replan_flag_ = false;  // (after a rejection the kept path would lead to the rejected cluster)
+    fd_->replan_flag_ = false;
 
   expl_res = expl_manager_->planNextBestPoint(fd_->start_pt_, fd_->start_yaw_(0));
   fd_->last_expl_result_ = expl_res;
@@ -873,7 +792,6 @@ int ExplorationFSM::callActionPlanner()
 
     // Count consecutive times with same target position while stuck
     if (after_rejection) {
-      // replan after a rejected target: no step was taken
     }
     else if ((end_pos - last_end_pos).norm() < 1e-3 &&
         (current_pos - last_pos).norm() < stucking_distance) {
@@ -896,7 +814,6 @@ int ExplorationFSM::callActionPlanner()
 
   // Track consecutive stuck actions globally
   if (after_rejection) {
-    // replan after a rejected target: no step was taken
   }
   else if ((current_pos - last_pos).norm() < stucking_distance) {
     fd_->stucking_action_count_++;
@@ -1168,9 +1085,6 @@ bool ExplorationFSM::updateFrontierAndObject()
   return change_flag;
 }
 
-// Publish each cluster's fused confidence and the acceptance gate in force, so
-// an evaluation run can pinpoint the update at which a cluster crossed the
-// threshold - i.e. the moment the planner committed to an object
 void ExplorationFSM::publishObjectFusionState()
 {
   if (!verification_enabled_)
@@ -1203,11 +1117,8 @@ void ExplorationFSM::publishObjectFusionState()
 }
 
 // Receive Habitat state messages
-
-// Receive Habitat state messages
 void ExplorationFSM::habitatStateCallback(const std_msgs::Int32ConstPtr& msg)
 {
-  // lockstep: ACTION_FINISH comes with its step id on /habitat/action_finish_step
   if (!lockstep && msg->data == HABITAT_STATE::ACTION_FINISH && state_ == ROS_STATE::WAIT_ACTION_FINISH)
     transitState(PLAN_ACTION, "Habitat Finish Action");
   if (msg->data == HABITAT_STATE::EPISODE_FINISH)
@@ -1218,7 +1129,6 @@ void ExplorationFSM::habitatStateCallback(const std_msgs::Int32ConstPtr& msg)
 // Periodically update frontiers and visualize in idle states
 void ExplorationFSM::frontierCallback(const ros::TimerEvent& e)
 {
-  // lockstep: frontier updates only happen while planning, a fixed number of times
   if (lockstep || (state_ != ROS_STATE::WAIT_TRIGGER && state_ != ROS_STATE::FINISH))
     return;
 

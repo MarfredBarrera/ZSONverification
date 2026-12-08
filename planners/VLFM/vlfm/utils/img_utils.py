@@ -266,34 +266,6 @@ def pixel_value_within_radius(
         raise ValueError(f"Invalid reduction method: {reduction}")
 
 
-def median_blur_normalized_depth_image(depth_image: np.ndarray, ksize: int) -> np.ndarray:
-    """Applies a median blur to a normalized depth image.
-
-    This function first converts the normalized depth image to a uint8 image,
-    then applies a median blur, and finally converts the blurred image back
-    to a normalized float32 image.
-
-    Args:
-        depth_image (np.ndarray): The input depth image. This should be a
-            normalized float32 image.
-        ksize (int): The size of the kernel to be used in the median blur.
-            This should be an odd number greater than 1.
-
-    Returns:
-        np.ndarray: The blurred depth image. This is a normalized float32 image.
-    """
-    # Convert the normalized depth image to a uint8 image
-    depth_image_uint8 = (depth_image * 255).astype(np.uint8)
-
-    # Apply median blur
-    blurred_depth_image_uint8 = cv2.medianBlur(depth_image_uint8, ksize)
-
-    # Convert the blurred image back to a normalized float32 image
-    blurred_depth_image = blurred_depth_image_uint8.astype(np.float32) / 255
-
-    return blurred_depth_image
-
-
 def reorient_rescale_map(vis_map_img: np.ndarray) -> np.ndarray:
     """Reorient and rescale a visual map image for display.
 
@@ -318,21 +290,6 @@ def reorient_rescale_map(vis_map_img: np.ndarray) -> np.ndarray:
     # Pad the image border with some white space
     vis_map_img = cv2.copyMakeBorder(vis_map_img, 50, 50, 50, 50, cv2.BORDER_CONSTANT, value=(255, 255, 255))
     return vis_map_img
-
-
-def remove_small_blobs(image: np.ndarray, min_area: int) -> np.ndarray:
-    # Find all contours in the image
-    contours, _ = cv2.findContours(image, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-
-    for contour in contours:
-        # Calculate area of the contour
-        area = cv2.contourArea(contour)
-
-        # If area is smaller than the threshold, remove the contour
-        if area < min_area:
-            cv2.drawContours(image, [contour], -1, 0, -1)
-
-    return image
 
 
 def resize_image(img: np.ndarray, new_height: int) -> np.ndarray:

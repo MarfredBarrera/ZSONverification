@@ -1,6 +1,3 @@
-# VLFM + habitat-sim 0.2.4 (conda, headless) on torch 2.0.1/cu118 (sm_89 capable;
-# the README's torch 1.12.1+cu113 has no L40S kernels). Multi-stage: the devel image
-# compiles GroundingDINO's CUDA ops, the runtime image only receives /opt/conda.
 FROM nvidia/cuda:11.8.0-cudnn8-devel-ubuntu22.04 AS build
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -13,19 +10,15 @@ RUN micromamba create -y -p /opt/conda -c aihabitat -c conda-forge \
  && micromamba clean -afy
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cu118
 RUN pip install --no-cache-dir torch==2.0.1 torchvision==0.15.2 --index-url ${TORCH_INDEX}
-# Habitat + VLFM requirements (pyproject minus its torch pin).
 RUN pip install --no-cache-dir "numpy==1.26.4" "setuptools<70" wheel \
         habitat-lab==0.2.420230405 habitat-baselines==0.2.420230405 \
         flask seaborn open3d "transformers==4.26.0" "timm==0.4.12" "opencv-python==4.5.5.64" \
         git+https://github.com/naokiyokoyama/frontier_exploration.git \
         git+https://github.com/ChaoningZhang/MobileSAM.git \
         git+https://github.com/naokiyokoyama/depth_camera_filtering
-# salesforce-lavis: --no-deps (its unpinned spacy no longer solves on py3.9); the
-# remaining list is what `lavis.models` imports (see ApexNav/docker/requirements-vlm.txt).
 RUN pip install --no-cache-dir --no-deps salesforce-lavis==1.0.2 \
  && pip install --no-cache-dir omegaconf einops fairscale==0.4.4 iopath pandas decord \
         webdataset "spacy==3.7.5" pycocoevalcap pyyaml scipy tqdm requests
-# GroundingDINO at the README's commit, CUDA ops built for Ampere/Ada.
 RUN git clone https://github.com/IDEA-Research/GroundingDINO.git /opt/GroundingDINO \
  && git -C /opt/GroundingDINO checkout eeba084341aaa454ce13cb32fa7fd9282fc73a67 \
  && cd /opt/GroundingDINO \

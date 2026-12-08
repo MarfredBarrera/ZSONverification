@@ -1,6 +1,3 @@
-# Use with: docker compose -f compose.yaml -f compose.rootless.yaml ...
-# Configure the user Docker daemon's cdi-spec-dirs to a freshly generated,
-# user-owned CDI directory before starting this service.
 services:
   dev:
     deploy:

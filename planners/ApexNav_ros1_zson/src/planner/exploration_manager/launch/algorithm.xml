@@ -11,35 +11,20 @@
     <arg name="fx_"/>
     <arg name="fy_"/>
 
-    <!-- Real-world mode flag (default to false for simulation) -->
-    <arg name="is_real_world_" default="false"/>
-
-    <!-- Perception gate (nav.gate): off = exact upstream. gate_lockstep: the gate's phases run in lockstep with the
-         simulator (plan_env/lockstep.h); off = they run asynchronously like the rest -->
     <arg name="verification_gate_" default="false"/>
     <arg name="verification_approach_" default="false"/>
     <arg name="gate_lockstep_" default="false"/>
 
     <!-- main node -->
     <node pkg="exploration_manager" name="exploration_node" type="exploration_node" output="screen">
-        <!-- Load trajectory planning parameters for real-world mode (Only Trajectory Use) -->
-        <rosparam file="$(find trajectory_manager)/config/planning_param.yaml" command="load" />
-
         <remap from ="/odom_world"    to = "$(arg odometry_topic_)"/>
         <remap from ="/map_ros/pose"  to = "$(arg sensor_pose_topic_)"/>
         <remap from ="/map_ros/depth" to = "$(arg depth_topic_)"/>
 
-        <!-- FSM mode selection -->
-        <param name="is_real_world" value="$(arg is_real_world_)" type="bool"/>
-
-        <!-- Perception gate. A verdict missing after timeout_s aborts (an approach the gate drives itself answers
-             only after up to 40 actions with JEV + SAM3 calls) -->
         <param name="verification/enabled" value="$(arg verification_gate_)" type="bool"/>
         <param name="verification/approach" value="$(arg verification_approach_)" type="bool"/>
         <param name="verification/timeout_s" value="1800.0" type="double"/>
         <param name="gate_lockstep" value="$(arg gate_lockstep_)" type="bool"/>
-        <!-- A* node expansions per second of wall-clock budget (measured on this host, as in the ROS2 port), used
-             only while lockstep is on -->
         <param name="astar/expansions_per_s" value="4.0e5" type="double"/>
         
         <!-- Mapping -->

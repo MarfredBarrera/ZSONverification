@@ -13,7 +13,7 @@ from basic_utils.object_point_cloud_utils.geometry_utils import (
 )
 
 
-def get_object_point_cloud(cfg, observations, object_masks_list, return_centroids=False):
+def get_object_point_cloud(cfg, observations, object_masks_list):
     """
     Extract 3D point clouds for detected objects from sensor observations
     
@@ -69,9 +69,7 @@ def get_object_point_cloud(cfg, observations, object_masks_list, return_centroid
         )
         pc2 = convert_to_pointcloud2(obj_point_cloud)
         obj_point_cloud_list.append(pc2)
-    if return_centroids:   # world-frame [x, y] per detection (None: empty): ties a detection to the planner's map
-        return obj_point_cloud_list, centroids
-    return obj_point_cloud_list
+    return obj_point_cloud_list, centroids
 
 
 def extract_object_cloud(
@@ -105,23 +103,6 @@ def extract_object_cloud(
     cloud = get_point_cloud(valid_depth_img, final_mask, fx, fy)
 
     return cloud
-
-
-def get_random_subarray(points: np.ndarray, size: int) -> np.ndarray:
-    """
-    Randomly sample a subset of points from point cloud
-    
-    Args:
-        points: Input point cloud array
-        size: Number of points to sample
-        
-    Returns:
-        np.ndarray: Randomly sampled subset of points
-    """
-    if len(points) <= size:
-        return points
-    indices = np.random.choice(len(points), size, replace=False)
-    return points[indices]
 
 
 def convert_to_pointcloud2(obj_point_cloud):

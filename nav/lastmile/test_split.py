@@ -1,7 +1,7 @@
 import unittest
 import numpy as np
 from nav.lastmile.split import SplitNav, scope, solid, BLOCKED_M
-from nav.lastmile.medial import MedialNav, STEP_M
+from nav.lastmile.medial import STEP_M
 
 
 def obj(x, z):
@@ -18,11 +18,11 @@ class T(unittest.TestCase):
         s = SplitNav()
         i1, g1, src = s.goal(np.array([5.0, 5.0]), [(0, obj(0, 0))], 7)
         self.assertEqual((i1, src), (("point", 7), "point"))
-        i2, g2, _ = s.goal(np.array([5.2, 5.0]), [], 7)       # within 0.30: frozen, same array
+        i2, g2, _ = s.goal(np.array([5.2, 5.0]), [], 7)
         self.assertTrue(np.array_equal(g1, g2))
-        i3, g3, _ = s.goal(np.array([5.5, 5.0]), [], 7)       # 0.5 from the frozen point: moves
+        i3, g3, _ = s.goal(np.array([5.5, 5.0]), [], 7)
         self.assertFalse(np.array_equal(g1, g3))
-        i4, g4, _ = s.goal(np.array([5.5, 5.0]), [], 8)       # new cluster: new point
+        i4, g4, _ = s.goal(np.array([5.5, 5.0]), [], 8)
         self.assertEqual(i4, ("point", 8))
 
     def test_non_motion_passes(self):
@@ -53,9 +53,8 @@ class T(unittest.TestCase):
         self.assertEqual(len(kept), len(main))
 
     def test_blocked_m(self):
-        self.assertAlmostEqual(MedialNav().blocked_m, STEP_M - 0.05)
-        self.assertAlmostEqual(MedialNav(blocked_m=BLOCKED_M).blocked_m, STEP_M - 0.02)
-        self.assertGreater(BLOCKED_M, 0.22)        # a 0.22 m forward counts as failed
+        self.assertAlmostEqual(BLOCKED_M, STEP_M - 0.02)
+        self.assertGreater(BLOCKED_M, 0.22)
 
 
 if __name__ == "__main__":

@@ -96,7 +96,7 @@ int Astar2D::astarSearch(const Eigen::Vector2d& start_pt, const Eigen::Vector2d&
       return REACH_END;
     }
 
-    // Early termination if time up (lockstep: if the expansion budget is used up)
+    // Early termination if time up
     const bool time_up = expansionBudget() ? iter_num_ >= max_time * expansions_per_s_
                                            : (ros::Time::now() - t1).toSec() > max_time;
     if (time_up) {

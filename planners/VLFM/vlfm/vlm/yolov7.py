@@ -1,6 +1,5 @@
 # Copyright (c) 2023 Boston Dynamics AI Institute LLC. All rights reserved.
 
-import os
 import sys
 from typing import List, Optional
 
@@ -134,7 +133,7 @@ if __name__ == "__main__":
     class YOLOv7Server(ServerMixin, YOLOv7):
         def process_payload(self, payload: dict) -> dict:
             image = str_to_image(payload["image"])
-            return self.predict(image, conf_thres=float(os.environ.get("COCO_CONF", 0.25))).to_json()  # COCO_CONF: the floor follows the policy threshold
+            return self.predict(image).to_json()
 
     yolov7 = YOLOv7Server("data/yolov7-e6e.pt")
     print("Model loaded!")

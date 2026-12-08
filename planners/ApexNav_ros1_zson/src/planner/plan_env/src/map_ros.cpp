@@ -38,23 +38,17 @@ void MapROS::init()
   node_.param("map_ros/frame_id", frame_id_, string("world"));
   node_.param("map_ros/virtual_ground_height", virtual_ground_height_, -0.28);
 
-  // Handle Habitat simulator vs real-world configuration
-  bool is_real_world;
-  node_.param("is_real_world", is_real_world, false);
-
-  if (!is_real_world) {
-    // Override depth parameters with Habitat simulator settings
-    double habitat_max_depth, habitat_min_depth;
-    node_.param("/habitat/simulator/agents/main_agent/sim_sensors/depth_sensor/max_depth",
-        habitat_max_depth, -1.0);
-    node_.param("/habitat/simulator/agents/main_agent/sim_sensors/depth_sensor/min_depth",
-        habitat_min_depth, -1.0);
-    if (habitat_max_depth != -1.0 && habitat_min_depth != -1.0) {
-      depth_filter_maxdist_ = habitat_max_depth;
-      depth_filter_mindist_ = habitat_min_depth;
-      ROS_WARN("Using habitat simulator params, set depth_filter_range = [%.2f, %.2f] m",
-          habitat_min_depth, habitat_max_depth);
-    }
+  // Override depth parameters with Habitat simulator settings
+  double habitat_max_depth, habitat_min_depth;
+  node_.param("/habitat/simulator/agents/main_agent/sim_sensors/depth_sensor/max_depth",
+      habitat_max_depth, -1.0);
+  node_.param("/habitat/simulator/agents/main_agent/sim_sensors/depth_sensor/min_depth",
+      habitat_min_depth, -1.0);
+  if (habitat_max_depth != -1.0 && habitat_min_depth != -1.0) {
+    depth_filter_maxdist_ = habitat_max_depth;
+    depth_filter_mindist_ = habitat_min_depth;
+    ROS_WARN("Using habitat simulator params, set depth_filter_range = [%.2f, %.2f] m",
+        habitat_min_depth, habitat_max_depth);
   }
 
   // Initialize point cloud data structures
@@ -97,7 +91,6 @@ void MapROS::init()
   value_map_pub_ = node_.advertise<sensor_msgs::PointCloud2>("/grid_map/value_map", 10);
   confidence_map_pub_ = node_.advertise<sensor_msgs::PointCloud2>("/grid_map/confidence_map", 10);
 
-  // Lockstep gate phases (plan_env/lockstep.h): StepObservations replace the async topics while the flag is on
   node_.param("gate_lockstep", lockstep_enabled_, false);
   if (lockstep_enabled_) {
     step_sub_ = node_.subscribe("/habitat/step_observation", 100, &MapROS::stepObservationCallback, this);
@@ -146,12 +139,10 @@ void MapROS::visCallback(const ros::TimerEvent& e)
 void MapROS::itmScoreCallback(const std_msgs::Float64ConstPtr& msg)
 {
   if (lockstep)
-    return;  // stragglers of the async phase
+    return;
   itm_score_ = msg->data;
 }
 
-// Steps arrive in order, each exactly once. A repeat (the pre-episode handshake republishes step 0) or a stale step
-// is dropped
 void MapROS::stepObservationCallback(const plan_env::StepObservationConstPtr& msg)
 {
   if (!lockstep) {
@@ -167,14 +158,11 @@ void MapROS::stepObservationCallback(const plan_env::StepObservationConstPtr& ms
     return;
   }
 
-  // Fixed order: pose -> depth/occupancy -> value map (this step's ITM) -> object clouds
   itm_score_ = msg->has_itm ? msg->itm_score : -1.0;
   processDepthPose(msg->depth, msg->camera_pose);
   if (msg->has_clouds)
     processObjectClouds(msg->clouds);
 
-  // The perception gate reopens rejected clusters as of this step; for a cluster under approach (3) the id says a
-  // new view of it arrived (the FSM ends the approach early)
   for (int id : msg->reopen_cluster_ids) {
     int verification = map_->object_map2d_->getVerification(id);
     if (verification == -1) {
@@ -187,7 +175,6 @@ void MapROS::stepObservationCallback(const plan_env::StepObservationConstPtr& ms
     }
   }
 
-  // ESDF now, not on a wall-clock timer, so planning always sees this step's map
   updateESDF();
 
   last_processed_step_ = msg->step;
@@ -198,7 +185,7 @@ void MapROS::stepObservationCallback(const plan_env::StepObservationConstPtr& ms
 void MapROS::detectedObjectCloudCallback(const plan_env::MultipleMasksWithConfidenceConstPtr& msg)
 {
   if (lockstep)
-    return;  // stragglers of the async phase; lockstep takes the clouds from StepObservations
+    return;
   processObjectClouds(*msg);
 }
 
@@ -354,7 +341,7 @@ void MapROS::depthPoseCallback(
     const sensor_msgs::ImageConstPtr& img, const nav_msgs::OdometryConstPtr& pose)
 {
   if (lockstep)
-    return;  // stragglers of the async phase
+    return;
   processDepthPose(*img, *pose);
 }
 

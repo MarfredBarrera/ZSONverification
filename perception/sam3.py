@@ -5,8 +5,7 @@ import numpy as np
 
 
 class LazyMasks:
-    """One query's candidate masks, upsampled to the frame (bool (H, W)) only when indexed: with
-    threshold 0 SAM3 keeps all ~200 candidates per query and callers read only a few."""
+    """One query's candidate masks, upsampled to the frame (bool (H, W)) only when indexed."""
 
     def __init__(self, logits, size):
         self.logits, self.size, self.cache = logits, size, {}
@@ -29,8 +28,7 @@ class LazyMasks:
         return self.cache[n]
 
     def iou(self, other):
-        """IoU of every candidate with ``other`` ((H, W) bool), computed on the GPU in one pass
-        (integer counts, so it equals ``worker._iou`` on each upsampled mask)."""
+        """IoU of every candidate with ``other`` ((H, W) bool), computed on the GPU."""
         import torch
         from sam3.model.data_misc import interpolate
 
@@ -46,11 +44,12 @@ class LazyMasks:
 
 
 class SAM3Preprocessor:
-    """Load SAM3 once; detect text prompts in frames."""
+    """SAM3 loaded once; detects text prompts in frames."""
 
-    BATCH = 3   # queries per batched SAM3 pass (speed vs GPU memory); 7 peaked at 6.8 GiB and OOMed next to JEV + planner on one L40S
+    BATCH = 3
+    THRESHOLD = 0.0
 
-    def __init__(self, checkpoint="/data/checkpoints/sam3/sam3.pt", threshold=0.0, max_masks=1):
+    def __init__(self, checkpoint="/data/checkpoints/sam3/sam3.pt"):
         import torch
 
         self.checkpoint = Path(checkpoint)
@@ -58,41 +57,17 @@ class SAM3Preprocessor:
             raise FileNotFoundError(
                 f"Missing SAM3 checkpoint: {self.checkpoint}. Run scripts/download_models.sh."
             )
-        if not 0 <= threshold <= 1:
-            raise ValueError("threshold must be between 0 and 1")
-        if type(max_masks) is not int or max_masks < 1:
-            raise ValueError("max_masks must be a positive integer")
         if not torch.cuda.is_available():
-            raise RuntimeError("CUDA is unavailable; run scripts/check_dependencies.sh.")
+            raise RuntimeError("CUDA is unavailable.")
         from sam3.model_builder import build_sam3_image_model
         from sam3.model.sam3_image_processor import Sam3Processor
 
         model = build_sam3_image_model(checkpoint_path=str(self.checkpoint), load_from_HF=False)
         model.eval()
-        self.threshold = threshold
-        self.max_masks = max_masks
-        self.processor = Sam3Processor(model, device="cuda", confidence_threshold=threshold)
-
-    @staticmethod
-    def highest_confidence_indices(scores, mask_count, threshold, max_masks):
-        """Return up to ``max_masks`` threshold-passing candidates by score."""
-        scores = np.asarray(scores).reshape(-1)
-        if len(scores) != mask_count:
-            raise ValueError("SAM3 returned a different number of scores and masks")
-        eligible = np.flatnonzero(np.isfinite(scores) & (scores >= threshold))
-        # A stable sort makes equal-confidence ties deterministic.
-        ranked = eligible[np.argsort(-scores[eligible], kind="stable")]
-        return ranked[:max_masks].tolist()
+        self.processor = Sam3Processor(model, device="cuda", confidence_threshold=self.THRESHOLD)
 
     def detect_many(self, image, queries, *, spatial_queries=None):
-        """Run several text queries on ``image`` in one batched SAM3 pass: the image is
-        encoded once and all queries go through the text encoder and the grounding
-        decoder together (the same post-processing as ``Sam3Processor._forward_grounding``).
-
-        The returned mapping preserves the input query order. By default every result
-        includes boxes and ``LazyMasks``; ``spatial_queries`` restricts them to the prompts
-        whose localization output is actually needed.
-        """
+        """SAM3 on several text queries at once: {query: {scores, boxes, masks}}; ``spatial_queries`` limits boxes/masks."""
         queries = list(queries)
         if not queries or any(not isinstance(q, str) or not q.strip() for q in queries):
             raise ValueError("queries must be a nonempty sequence of nonempty strings")
@@ -103,14 +78,14 @@ class SAM3Preprocessor:
             raise ValueError("spatial_queries must be a subset of queries")
         import torch
         from sam3.model import box_ops
-        from sam3.model.data_misc import FindStage, interpolate
+        from sam3.model.data_misc import FindStage
 
         model, width, height = self.processor.model, image.width, image.height
         detections = {}
         scale = torch.tensor([width, height, width, height], device="cuda")
         with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
             backbone_out = self.processor.set_image(image)["backbone_out"]
-            for start in range(0, len(queries), self.BATCH):   # GPU memory grows ~0.35 GB per query in a pass
+            for start in range(0, len(queries), self.BATCH):
                 chunk = queries[start:start + self.BATCH]
                 backbone_out.update(model.backbone.forward_text(chunk, device="cuda"))
                 text_ids = torch.arange(len(chunk), device="cuda")
@@ -121,7 +96,7 @@ class SAM3Preprocessor:
                                               geometric_prompt=model._get_dummy_prompt(len(chunk)))
                 probs = (out["pred_logits"].sigmoid() * out["presence_logit_dec"].sigmoid().unsqueeze(1)).squeeze(-1)
                 for n, query in enumerate(chunk):
-                    keep = probs[n] > self.threshold
+                    keep = probs[n] > self.THRESHOLD
                     found = {"scores": probs[n][keep].float().cpu().numpy()}
                     if query in spatial_queries:
                         boxes = box_ops.box_cxcywh_to_xyxy(out["pred_boxes"][n][keep]) * scale
@@ -130,20 +105,3 @@ class SAM3Preprocessor:
                     detections[query] = found
                 del out
         return detections
-
-    def detect(self, image, query):
-        """Return every SAM3 candidate for `query`, before any confidence filter.
-
-        `image` is a normalized RGB PIL image. The result preserves SAM3's raw
-        output so callers can apply their own thresholds or scoring::
-
-            {"scores": np.ndarray (N,) float32,
-             "boxes":  np.ndarray (N, 4) float32, xyxy pixels,
-             "masks":  LazyMasks, masks[n] is (H, W) bool at the source resolution}
-
-        This is the shared model call: `masks_for_query` filters and writes on
-        top of it, and experiments consume the unfiltered candidates directly.
-        """
-        if not query or not query.strip():
-            raise ValueError("query must not be empty")
-        return self.detect_many(image, [query])[query]

@@ -1,8 +1,4 @@
-"""The naive approach (closer): face the object and drive the straight line to the distance at which the whole object fits
-(r = clip(half extent + d_fit on the phantom extents, 0.9, 2.2) m), then stop facing it. It is the warm start and far-out guide of
-mppi.MppiV15 and runs on the Observation of any ObjectNav agent: own RGB-D frame, odometry, the object mask and the fused
-object cloud, and the self-built local map through ``obs.pathfinder`` (local_nav.LocalPathfinder).
-"""
+"""The naive approach (straight line to the distance at which the object fits): warm start of the MPPI planner."""
 import math
 from dataclasses import dataclass, field
 
@@ -17,28 +13,23 @@ PRIORS = {"chair": (0.9, 0.55), "couch": (0.85, 2.0), "bed": (0.6, 2.0), "toilet
 
 @dataclass
 class Viewpoint:
-    position: np.ndarray    # x, y, z (sim frame)
-    yaw: float              # rad, 0 = -z
-    info: dict = field(default_factory=dict)
+    position: np.ndarray
+    yaw: float
 
 
 @dataclass
 class Observation:
-    step: int
     position: np.ndarray
     yaw: float
-    rgb: np.ndarray
     depth: np.ndarray
     mask: np.ndarray
     cloud: np.ndarray
     pathfinder: object
-    hmap: object = None
-    yaw0: float = 0.0
     floor_y: float = 0.0
-    judged: list = field(default_factory=list)   # frames judged so far: camera, yaw, clip flags (phantom_model)
+    judged: list = field(default_factory=list)
     remaining: int = 40
     arrived: bool = False
-    meta: dict = field(default_factory=dict)   # target, p_consistent
+    meta: dict = field(default_factory=dict)
 
 
 def prior_hw(meta):
@@ -47,11 +38,11 @@ def prior_hw(meta):
 
 
 def phantom_model(obs):
-    """(ObjectModel with the unknown extent, phantom points, info)."""
+    """(ObjectModel completed beyond the borders the last judged view was clipped at, clip info)."""
     model = G.ObjectModel(obs.cloud, obs.floor_y)
     info = {"top": False, "bottom": False, "left": False, "right": False}
     if not obs.judged or not len(obs.cloud):
-        return model, np.zeros((0, 3)), info
+        return model, info
     last = obs.judged[-1]
     clip = last.get("clip") or {}
     h_prior, w_prior = prior_hw(obs.meta)
@@ -90,17 +81,11 @@ def phantom_model(obs):
     if len(extra):
         model = G.ObjectModel(np.concatenate([obs.cloud, extra]), obs.floor_y)
     model.z_lo, model.z_hi = z_lo, z_hi
-    return model, extra, info
-
-
-
-def _model(obs):
-    model, extra, info = phantom_model(obs)
     return model, info
 
 
-def fit_radius(obs, model, info, u):
-    """Distance from the object centre along unit ``u`` (centre -> camera) at which the whole object fits."""
+def fit_radius(model, info, u):
+    """Distance from the object centre along unit ``u`` (centre -> camera) at which the object fits."""
     yaw = G.bearing_yaw(model.center + u, model.center)
     side = info.get("left") or info.get("right")
     fit = G.d_fit(model, yaw, top_clipped=bool(info.get("top")), side_clipped=bool(side))
@@ -111,46 +96,34 @@ def unit(v):
     return v / max(np.linalg.norm(v), 1e-6)
 
 
-def vp3(obs, xz, center, info):
-    pos = np.array([xz[0], obs.floor_y, xz[1]])
-    return Viewpoint(pos, G.bearing_yaw(xz, center), info)
+def vp3(obs, xz, center):
+    return Viewpoint(np.array([xz[0], obs.floor_y, xz[1]]), G.bearing_yaw(xz, center))
 
 
 class Closer:
-    """N1. One stop on the straight line at the fit distance; the goal is re-estimated every 4 steps."""
-    name, enroute, driver, reason = "closer", False, None, None
+    """One stop on the straight line at the fit distance; the goal is re-estimated every 4 steps."""
     EVERY = 4
 
-    def reset(self, ctx):
-        self.goal, self.age, self.stops = None, 0, 0
-
-    def done_after(self):
-        return 1
+    def reset(self):
+        self.goal, self.age, self.arrived = None, 0, False
 
     def line_goal(self, obs):
-        model, info = _model(obs)
+        model, info = phantom_model(obs)
         here = np.asarray(obs.position)[[0, 2]]
         u = unit(here - model.center)
-        r = fit_radius(obs, model, info, u)
-        if np.linalg.norm(here - model.center) <= r + 0.15:   # already close enough: just face it
-            return vp3(obs, here, model.center, {"r": round(r, 2), "stop": "here"})
-        return vp3(obs, model.center + r * u, model.center, {"r": round(r, 2)})
-
-    def first_stop(self, obs):
-        if self.goal is None or self.age >= self.EVERY:
-            self.goal, self.age = self.line_goal(obs), 0
-        self.age += 1
-        return self.goal
-
-    def after_first(self, obs):
-        return None
+        r = fit_radius(model, info, u)
+        if np.linalg.norm(here - model.center) <= r + 0.15:
+            return vp3(obs, here, model.center)
+        return vp3(obs, model.center + r * u, model.center)
 
     def next_viewpoint(self, obs):
         if not len(obs.cloud):
             return None
-        if obs.arrived:
-            self.stops += 1
+        self.arrived = self.arrived or obs.arrived
+        if self.arrived:
             self.goal = None
-        if self.stops == 0:
-            return self.first_stop(obs)
-        return self.after_first(obs)
+            return None
+        if self.goal is None or self.age >= self.EVERY:
+            self.goal, self.age = self.line_goal(obs), 0
+        self.age += 1
+        return self.goal

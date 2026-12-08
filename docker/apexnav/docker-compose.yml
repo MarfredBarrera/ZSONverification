@@ -1,74 +1,36 @@
-# The apexnav container: ROS1 ApexNav (planners/ApexNav_ros1 = upstream baseline, planners/ApexNav_ros1_zson = + ActID).
-# NOTE: the ROS1 conda envs (apexnav_ros1, apexnav_ros1_hab, apexnav_vlm) were installed into the running container,
-# not by this Dockerfile: do not recreate the container without first saving them (docker commit apexnav).
-
 services:
   apexnav:
     build:
       context: .
       dockerfile: Dockerfile
       args:
-        UID: "${APEX_UID:-1018}"
-        GID: "${APEX_GID:-1020}"
-    image: apexnav:jazzy
+        UID: "${APEX_UID:-1000}"
+        GID: "${APEX_GID:-1000}"
+    image: apexnav:ros1
     container_name: apexnav
     hostname: apexnav
-
     gpus: all
-
-    # Fast-DDS uses shared memory between the C++ nodes and the Python node; the
-    # 64 MB Docker default is not enough for 640x480 depth frames and the grid_map
-    # point clouds.
     shm_size: "8gb"
-
     environment:
-      NVIDIA_DRIVER_CAPABILITIES: all   # 'graphics' is what makes habitat-sim's EGL context work
+      NVIDIA_DRIVER_CAPABILITIES: all
       EGL_PLATFORM: surfaceless
-      ROS_DOMAIN_ID: "42"
-      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
-      # nav.* (the planner-agnostic gate / approach / last-mile package) and perception.{jev,select} come from the parent repo
       PYTHONPATH: /workspace/ZSONverification
-      # Shared server: keep BLAS/OpenMP pools small.
       OMP_NUM_THREADS: "${OMP_NUM_THREADS:-2}"
       MKL_NUM_THREADS: "${MKL_NUM_THREADS:-2}"
       OPENBLAS_NUM_THREADS: "${OPENBLAS_NUM_THREADS:-2}"
-      # CUDA_VISIBLE_DEVICES is deliberately NOT set here: container env vars are fixed at
-      # create time, so pinning a GPU here would need a --force-recreate to change. The
-      # container sees every GPU (`gpus: all`) and each process picks its own device -
-      # scripts/start_session.sh takes VLM_GPU / SIM_GPU per session.
-
-    # Rootless Docker maps container uid 0 to the host user, so running as root here
-    # is what keeps bind-mount writes owned by you. Under rootful Docker, override
-    # with APEX_USER=1018:1020. See the Dockerfile's user section.
     user: "${APEX_USER:-0:0}"
-
-    ports:
-      # Host 8766 by default: something else already listens on 8765 on this machine.
-      # The container side stays 8765, so the launch file and docs need no change -
-      # tunnel with `ssh -L 8765:localhost:8766 <host>`.
-      - "${APEX_FOXGLOVE_PORT:-8766}:8765"
-      # ollama's 11434 is deliberately not published: scripts/pull_llm_model.sh and the
-      # llm/ client both reach it on the container's own localhost, and this host
-      # already runs an ollama of its own on that port.
-
     volumes:
-      # docker/apexnav -> docker -> ZSONverification; the ROS1 planners live in planners/ApexNav_ros1{,_zson}
       - ../..:/workspace/ZSONverification
-      - ${APEXNAV_DATA:-/ICONAS/users/marfred/apexnav_data}:/workspace/ApexNav/data
-
+      - ${APEXNAV_DATA:?set APEXNAV_DATA to the ApexNav data folder}:/workspace/ApexNav/data
     working_dir: /workspace/ZSONverification/planners/ApexNav_ros1_zson
     stdin_open: true
     tty: true
     command: ["sleep", "infinity"]
-
     networks:
       - default
       - verifier
 
 networks:
-  # The perception gate calls perception.server in the ZSONverification dev container
-  # (http://zsonverification-dev-1:<port>, scripts/zson.env), so join that compose project's network.
-  # Start it first: `docker compose up -d dev` in ~/codes/ZSONverification.
   verifier:
     name: zsonverification_default
     external: true

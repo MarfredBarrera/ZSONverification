@@ -46,8 +46,6 @@ public:
   void reset();
   int astarSearch(const Eigen::Vector2d& start_pt, const Eigen::Vector2d& end_pt,
       double success_dist = 0.1, double max_time = 0.01, int safety_mode = SAFETY_MODE::NORMAL);
-  // Lockstep gate phases (plan_env/lockstep.h): the wall-clock budget max_time becomes max_time * expansions_per_s node
-  // expansions, so the search result never depends on host load (0 = always wall clock)
   double expansions_per_s_ = 0.0;
   bool expansionBudget() const;
   void setResolution(const double& res);

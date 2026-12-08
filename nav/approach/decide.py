@@ -1,14 +1,4 @@
-"""Decision flow of the approach (formal flow 2026-11-07, size opinion 2026-11-10), one frame at a time.
-
-One tracked candidate. Each frame facing the object is named by JEV over the approach words (POST /name; SAM3's
-scores on the segment when it has >= 400 px). A frame is usable when it is the start frame or judgeable and carries
-SAM3 scores; it counts as evidence only if it is a new viewpoint (pose diversity gate: DIST_M closer than, or
-ANGLE_DEG around, every counted frame). Each counted frame updates a Dirichlet belief over JEV's naming options
-(``Belief``: uniform prior of mass 2, evidence = the folded naming distribution). Once N_MIN frames are counted and
-P(consistent) >= P_STAR, SAM3 verifies the counted views (``verify``): the fused evidential belief over the 6
-nearest views without tiny ones (REL_AREA) decides, multiplied by the metric-size opinion (size_opinion; a veto
-only). The belief only says WHEN to verify; SAM3 decides accept / reject.
-"""
+"""Decision flow of the approach: JEV names each frame, a Dirichlet belief decides when to ask SAM3 for the verdict."""
 import math
 
 import numpy as np
@@ -19,14 +9,11 @@ from perception import jev as J, select as SEL
 MAX_VIEWS = 6
 PRIOR_MASS = 2.0
 DEFAULTS = {"DIST_M": 0.5, "ANGLE_DEG": 20.0, "N_MIN": 2, "P_STAR": 0.8, "REL_AREA": 0.1,
-            # the metric-size opinion multiplied into the fused SAM3 belief when the object's width is complete and the
-            # target is in size_opinion.SIZE_TARGETS; a veto only (it can lower the target, never raise it)
             "SIZE": True}
 
 
 class Belief:
-    """Dirichlet belief over JEV's naming options: alpha = uniform prior (mass PRIOR_MASS) + the counted frames'
-    folded naming distributions."""
+    """Dirichlet belief over JEV's naming options, with a uniform prior plus the counted frames' naming distributions."""
 
     def __init__(self, target):
         self.target, self.options, self.alpha0, self.evidence = target, None, None, []
@@ -79,11 +66,7 @@ def chosen_views(counted, P):
 
 
 def fused_accept(per_view, target, P, size=None, info=None):
-    """The fused SAM3 verdict (select.fuse_views) with the size opinion: belief' = belief x
-    size_opinion.likelihood(W, complete, target, classes), renormalised; accept iff the target is still the top
-    class. The opinion is a veto: it can turn an accept into a reject, never the reverse. ``size``: {"W": width (m),
-    "complete": bool} of the tracked object, or None (no geometry: the plain fused verdict, as with P["SIZE"] False).
-    ``info`` (a dict, optional) receives the belief before / after, the likelihoods and both verdicts (logging)."""
+    """The fused SAM3 verdict with the size opinion as a veto; fills ``info`` with both verdicts when given."""
     fused = SEL.fuse_views(per_view, target)
     accept, before = fused["accept"], fused["belief"]
     lik = after = None
@@ -101,12 +84,10 @@ def fused_accept(per_view, target, P, size=None, info=None):
 
 
 def verify(counted, target, P, size=None, info=None):
-    """SAM3's verdict ("correct" / "wrong") over the chosen views (fused, with the size opinion); "wrong" when no view
-    carries SAM3 scores (the object never got big enough)."""
-    per_view = [{"scores": (f["jev"].get("sam3") or {}).get("scores"), "area": f["mask"]["area"],
-                 "clipped": any(f["mask"][k] for k in ("top", "bottom", "left", "right"))}
-                for f in chosen_views(counted, P)]
-    if SEL.aggregate_views(per_view, target)["margin"] is None:
+    """"correct" or "wrong" from SAM3 fused over the chosen views; "wrong" when no view carries SAM3 scores."""
+    views = chosen_views(counted, P)
+    per_view = [{"scores": (f["jev"].get("sam3") or {}).get("scores")} for f in views]
+    if not any(SEL.matched(v) and f["mask"]["area"] > 0 for v, f in zip(per_view, views)):
         return "wrong"
     return "correct" if fused_accept(per_view, target, P, size, info) else "wrong"
 

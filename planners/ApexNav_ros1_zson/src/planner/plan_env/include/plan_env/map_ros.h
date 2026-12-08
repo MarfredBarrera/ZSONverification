@@ -63,11 +63,9 @@ public:
   void setMap(SDFMap2D* map);
   void init();
 
-  // Lockstep (plan_env/lockstep.h): one StepObservation per executed step while the flag is on
   bool lockstepEnabled() const { return lockstep_enabled_; }
   int lastProcessedStep() const { return last_processed_step_; }
-  void setLastProcessedStep(int step) { last_processed_step_ = step; }  // adopted when lockstep starts
-  // Called at the end of every processed StepObservation (odometry, step id)
+  void setLastProcessedStep(int step) { last_processed_step_ = step; }
   void setStepHook(std::function<void(const nav_msgs::Odometry&, int)> hook) { step_hook_ = std::move(hook); }
 
 private:
@@ -132,7 +130,7 @@ private:
   ros::Subscriber detected_object_cloud_sub_, itm_score_sub_, step_sub_;
   std::function<void(const nav_msgs::Odometry&, int)> step_hook_;
   bool lockstep_enabled_ = false;
-  int last_processed_step_ = -1;  ///< lockstep: last StepObservation integrated (-1: none)
+  int last_processed_step_ = -1;
 
   // ROS timers for periodic updates
   ros::Timer esdf_timer_, vis_timer_;

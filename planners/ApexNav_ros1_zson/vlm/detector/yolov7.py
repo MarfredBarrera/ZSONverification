@@ -110,9 +110,7 @@ class YOLOv7:
         boxes = pred[:, :4]
         logits = pred[:, 4]
         phrases = [COCO_CLASSES[int(i)] for i in pred[:, 5]]
-        detections = ObjectDetections(
-            boxes, logits, phrases, image_source=image, fmt="xyxy"
-        )
+        detections = ObjectDetections(boxes, logits, phrases, fmt="xyxy")
         return detections
 
 
@@ -134,7 +132,7 @@ class YOLOv7Client:
             conf_thres=conf_thres,
             iou_thres=iou_thres,
         )
-        detections = ObjectDetections.from_json(response, image_source=image_numpy)
+        detections = ObjectDetections.from_json(response)
         return detections
 
 

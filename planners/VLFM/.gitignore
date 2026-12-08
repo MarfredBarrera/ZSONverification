@@ -187,7 +187,6 @@ GroundingDINO/
 __pycache__/
 *.pyc
 
-# Docker setup: data mounted from the NAS, generated subsets/policy, yolov7 symlink, run outputs
 /data/scene_datasets
 /data/datasets
 /data/subsets

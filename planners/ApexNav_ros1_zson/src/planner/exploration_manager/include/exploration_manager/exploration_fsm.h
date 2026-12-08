@@ -52,11 +52,11 @@ constexpr double LOCAL_DISTANCE = 0.80;          // local target lookahead
 constexpr double FORWARD_DISTANCE = 0.15;        // min clearance for marking obstacles
 constexpr double FORCE_DORMANT_DISTANCE = 0.35;  // force dormant frontier if very close
 constexpr double MIN_SAFE_DISTANCE = 0.15;       // min safe distance to obstacles
-constexpr double STOP_MATCH_DISTANCE = 0.75;     // perception gate: stop target <-> cluster cell
-constexpr double APPROACH_FACE_TOLERANCE = M_PI / 12.0;  // approach arrival: object within +-15 deg
-constexpr int APPROACH_MAX_FACE_TURNS = 3;               // ... turning at most this often
-constexpr double APPROACH_STANDOFF = 1.5;   // approach arrives within this of the object's nearest point ...
-constexpr double APPROACH_MIN_GAIN = 0.5;   // ... once this much closer to it than the evidence camera
+constexpr double STOP_MATCH_DISTANCE = 0.75;
+constexpr double APPROACH_FACE_TOLERANCE = M_PI / 12.0;
+constexpr int APPROACH_MAX_FACE_TURNS = 3;
+constexpr double APPROACH_STANDOFF = 1.5;
+constexpr double APPROACH_MIN_GAIN = 0.5;
 
 // Counters / thresholds
 constexpr int MAX_STUCKING_COUNT = 25;           // max consecutive stuck actions -> stop
@@ -103,20 +103,17 @@ private:
   ros::Publisher action_pub_, ros_state_pub_, expl_state_pub_, expl_result_pub_;
   ros::Publisher robot_marker_pub_;
 
-  /* Perception gate: verify a target cluster before the agent may stop at it (off = exact upstream) */
   bool verification_enabled_ = false;
-  bool approach_enabled_ = false;  // verification.approach: gate state 3 and the backstop turn
+  bool approach_enabled_ = false;
   double verification_timeout_s_ = 300.0;
-  uint32_t verification_seq_ = 0;  // never reset, so a stale reply cannot match
+  uint32_t verification_seq_ = 0;
   uint32_t object_fusion_seq_ = 0;
   ros::Publisher verify_request_pub_, object_fusion_pub_;
   ros::Subscriber verify_result_sub_;
 
-  /* Lockstep gate phases (plan_env/lockstep.h). With the gate on, actions travel as StepActions (tagged with the
-     step they were planned from while in lockstep) */
-  bool lockstep_enabled_ = false;  // gate_lockstep: the StepObservation interface exists; the flag `lockstep` is live
-  int awaited_step_ = 0;           // step id of the latest ACTION_FINISH (lockstep)
-  int lockstep_off_step_ = -1;     // a switch off waiting for the map to integrate that step (-1: none)
+  bool lockstep_enabled_ = false;
+  int awaited_step_ = 0;
+  int lockstep_off_step_ = -1;
   ros::Publisher step_action_pub_, lockstep_ack_pub_;
   ros::Subscriber action_finish_step_sub_, lockstep_sub_;
   void actionFinishStepCallback(const std_msgs::Int32ConstPtr& msg);

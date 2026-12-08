@@ -74,8 +74,7 @@ class ROSPublisher:
 
 
 def make_step_messages(bridge, ros_time, observations):
-    """(depth Image, robot Odometry, camera-pose Odometry) for one observation, exactly as the per-topic publishers
-    build them; the lockstep gate phases pack them into one StepObservation."""
+    """(depth Image, robot Odometry, camera-pose Odometry) for one observation, as the per-topic publishers build them."""
     gps = observations["gps"]
     compass = float(np.asarray(observations["compass"]).reshape(-1)[0])
     pitch = float(observations["camera_pitch"])

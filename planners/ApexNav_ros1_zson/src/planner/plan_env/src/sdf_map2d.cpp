@@ -55,25 +55,19 @@ void SDFMap2D::initMap(ros::NodeHandle& nh)
   nh.param("sdf_map/p_occ", mp_->p_occ_, 0.80);
   nh.param("sdf_map/max_ray_length", mp_->max_ray_length_, -0.1);
 
-  // Check if using habitat simulator and override parameters if necessary
-  bool is_real_world;
-  nh.param("is_real_world", is_real_world, false);
-
-  if (!is_real_world) {
-    double habitat_max_depth, agent_radius;
-    nh.param("/habitat/simulator/agents/main_agent/sim_sensors/depth_sensor/max_depth",
-        habitat_max_depth, -1.0);
-    nh.param("/habitat/simulator/agents/main_agent/radius", agent_radius, -1.0);
-    if (habitat_max_depth != -1.0) {
-      mp_->max_ray_length_ = habitat_max_depth - 1e-3;
-      ROS_WARN(
-          "Using habitat simulator params, set max_ray_length_ = %.2f m", mp_->max_ray_length_);
-    }
-    if (agent_radius != -1.0) {
-      mp_->obstacles_inflation_ = agent_radius;
-      ROS_WARN("Using habitat simulator params, set obstacles_inflation_ = %.2f m",
-          mp_->obstacles_inflation_);
-    }
+  // Override parameters with Habitat simulator settings
+  double habitat_max_depth, agent_radius;
+  nh.param("/habitat/simulator/agents/main_agent/sim_sensors/depth_sensor/max_depth",
+      habitat_max_depth, -1.0);
+  nh.param("/habitat/simulator/agents/main_agent/radius", agent_radius, -1.0);
+  if (habitat_max_depth != -1.0) {
+    mp_->max_ray_length_ = habitat_max_depth - 1e-3;
+    ROS_WARN("Using habitat simulator params, set max_ray_length_ = %.2f m", mp_->max_ray_length_);
+  }
+  if (agent_radius != -1.0) {
+    mp_->obstacles_inflation_ = agent_radius;
+    ROS_WARN("Using habitat simulator params, set obstacles_inflation_ = %.2f m",
+        mp_->obstacles_inflation_);
   }
 
   // Convert probabilities to log-odds for efficient computation

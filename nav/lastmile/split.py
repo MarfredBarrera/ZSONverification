@@ -1,14 +1,4 @@
-"""Split navigation: the host planner chooses targets and decides STOP; the perception gate verifies targets. While the
-planner heads for a gate-ACCEPTED object (or, scope "object", for an object the gate has not decided), each of its
-motion actions is replaced by MedialNav's action toward that object (nav.lastmile.medial: A* over the agent's state
-lattice on our own episode collision map). The planner's own STOP, exploration and other actions are untouched.
-
-``SplitNav.act(native_action, target, sim, pose_pf, gate, body_map)`` -> (override action or None, info).
-``target``: what the planner is heading for, in the planner frame: {"cluster_id", "x", "y" (the target point),
-"accepted" (the gate accepted that object), "heading_to_object" (the planner navigates to an unaccepted object),
-"log" (extra fields for ``info``)}. ``pose_pf``: the agent's (x, y, yaw) in the planner frame at the step the target
-was published. ``body_map``: nav.lastmile.body_map.BodyMap (EpisodeCollisionMap.lmap).
-"""
+"""Split navigation: while the planner heads for an accepted object, MedialNav's action replaces its motion action."""
 import math
 
 import numpy as np
@@ -18,18 +8,15 @@ from nav.approach import scene
 from nav.lastmile.medial import MedialNav, STEP_M
 
 MOTIONS = ("move_forward", "turn_left", "turn_right")
-MATCH_M = 1.0      # an accepted object whose points come this near the planner's target (horizontal) is the goal
-FREEZE_M = 0.30    # a point goal is kept until the planner's target moves farther than this (plan commitment needs equal arrays)
+MATCH_M = 1.0
+FREEZE_M = 0.30
 STOP_M = 0.45
-BLOCKED_M = STEP_M - 0.02      # any forward cut short (e.g. 0.22 m) failed
-SPECK_LINK_M, SPECK_PTS = 0.12, 10   # an accepted object's points drop connected parts (SPECK_LINK_M linkage) under
-                                     # SPECK_PTS points: depth-edge specks 1-5 points, 2 cm across, ended stops 2-3 m short
-                                     # of the object; real parts have >= 36
+BLOCKED_M = STEP_M - 0.02
+SPECK_LINK_M, SPECK_PTS = 0.12, 10
 
 
 def solid(pts):
-    """``pts`` without connected parts (SPECK_LINK_M linkage) of fewer than SPECK_PTS points (all of ``pts`` if none is
-    that large)."""
+    """``pts`` without connected parts of fewer than SPECK_PTS points (all of ``pts`` if none is that large)."""
     pts = np.asarray(pts)
     if len(pts) < SPECK_PTS:
         return pts
@@ -45,8 +32,7 @@ def solid(pts):
 
 
 def pf_to_world_xz(point_pf, position, yaw, pose_pf):
-    """A planner-frame (x, y) point in the sim's (x, z), through the agent's pose in both frames: its offset ahead /
-    to the left of the agent is frame-independent (both yaws turn left positive)."""
+    """A planner-frame (x, y) point in the sim's (x, z), through the agent's pose in both frames."""
     d = np.asarray(point_pf, float)[:2] - np.asarray(pose_pf[:2], float)
     psi = float(pose_pf[2])
     ahead = d[0] * math.cos(psi) + d[1] * math.sin(psi)
@@ -64,12 +50,11 @@ def scope(target):
 
 
 class SplitNav:
-    def __init__(self, stop_m=STOP_M):
-        self.stop_m = stop_m
-        self.ident = None      # identity of the current goal: accepted-object index or ("point", cluster_id)
+    def __init__(self):
+        self.ident = None
         self.nav = None
         self.point_ident = None
-        self.point = None      # frozen single-point goal (world xz)
+        self.point = None
 
     def goal(self, target_xz, accepted_objects, cluster_id):
         """(identity, goal points (N, 2), source) for the planner's target point. ``accepted_objects``: [(index, points (M, 3))]."""
@@ -92,14 +77,14 @@ class SplitNav:
                 "scope": sc, **target.get("log", {})}
         if native_name not in MOTIONS or sc is None:
             if sc is None:
-                self.ident = self.nav = None          # the planner explores again: the next object gets a fresh navigator
+                self.ident = self.nav = None
             return None, info
         position, yaw, _ = scene.agent_pose(sim)
         target_xz = pf_to_world_xz((target["x"], target["y"]), position, yaw, pose_pf)
         accepted = [(i, p) for i, (p, s) in enumerate(gate.decided_objects) if s == G.ACCEPTED] if sc == "accepted" else []
         ident, goal_xz, source = self.goal(target_xz, accepted, target["cluster_id"])
         if ident != self.ident or self.nav is None:
-            self.ident, self.nav = ident, MedialNav(sim, stop_m=self.stop_m, blocked_m=BLOCKED_M)
+            self.ident, self.nav = ident, MedialNav(STOP_M, BLOCKED_M)
         action, ninfo = self.nav.act(position, yaw, body_map, goal_xz)
         info.update(source=source, n_goal=int(len(goal_xz)), **ninfo)
         return (None if action == "stop" else action), info

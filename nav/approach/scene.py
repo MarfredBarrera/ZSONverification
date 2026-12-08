@@ -1,16 +1,11 @@
-"""Camera and pose of the agent's embodiment, and depth back-projection.
-
-The camera matches the evaluated ObjectNav embodiment (ApexNav config/habitat_eval_hm3dv2.yaml): 640x480, hfov 79,
-0.88 m high, radius 0.18, forward 0.25 m, turns 30 deg, no sliding; the planners' actions are move_forward /
-turn_left / turn_right at camera pitch 0. ``sim`` below is a habitat_sim Simulator (agent 0, sensor "rgb").
-"""
+"""Camera and pose of the evaluated embodiment (640x480, hfov 79, 0.88 m high) and depth back-projection."""
 import math
 
 import numpy as np
 
 HFOV, WIDTH, HEIGHT, CAMERA_HEIGHT = 79.0, 640, 480, 0.88
 FORWARD_M, TURN_DEG, AGENT_RADIUS = 0.25, 30.0, 0.18
-DEPTH_MAX = 20.0          # the back-projection limit, metres (the callers pass ApexNav's 5 m depth)
+DEPTH_MAX = 20.0
 FOCAL = (WIDTH / 2) / math.tan(math.radians(HFOV) / 2)
 
 
@@ -35,7 +30,7 @@ def camera(sim):
 
 def project(points, cam_pos, cam_rot):
     """World points -> (u, v, z) pixel coords and depth (z > 0 in front)."""
-    local = (np.asarray(points) - cam_pos) @ cam_rot   # rows: R^T (p - t)
+    local = (np.asarray(points) - cam_pos) @ cam_rot
     z = -local[:, 2]
     with np.errstate(divide="ignore", invalid="ignore"):
         u = WIDTH / 2 + FOCAL * local[:, 0] / z

@@ -1,34 +1,51 @@
-"""All closed-loop arms in the ApexNav-style outcome bins, automatic labels only (no eye ledger), CPU only.
-
-  python3 -m nav.eval.apexnav_style [--eye] [--out DIR]   -> DIR/{per_episode.tsv,summary.tsv,outcomes.tex}
-
-Labels are the benchmark's: ApexNav's failure_check result per episode (ApexNav: the episode log's "Result:" line or the
-record folder; VLFM: zson_record's port of it, which has no floor test and no stuck state). Bins, % of episodes:
-  S         Habitat success (STOP within 1 m of a goal viewpoint)
-  FP        any other STOP on an object ("false positive"; VLFM's "last mile nav failure", a STOP > 1 m from a committed
-            real goal, is counted here: ApexNav's check cannot tell the two apart)
-  Other     goal not on the start floor ("infeasible"; VLFM: failure_check.is_on_same_floor) or an unknown failure
-  Stucking  ApexNav's STUCKING state (VLFM: ApexNav's stuck rule on its poses, vlfm_apexnav_style.stuck_fire)
-  No frontier / Step out   the remaining endings (with or without the target passed on the way)
-SPL from Habitat. McNemar on success against the arm's baseline (same 1000 episodes).
---eye: S and the false stops from the eye ledger instead: S; FP = FS-perc (STOP at a wrong object); >1m = FS-nav (STOP at the
-right object, > 1 m away). Every other episode (NAV: right object committed but never stopped, too) keeps its automatic ending bin (Other if that ending was a STOP), plus the FR count (gate false rejects,
-already inside the ending bins)."""
-import argparse, csv, glob, json, os, re
+"""Scores the four paper runs in the ApexNav-style outcome bins (S, FP, No frontier, Step out, Stucking, Other).
+Usage: python3 -m nav.eval.apexnav_style [--eye] [--out DIR]; --eye takes S / FP / >1m from the eye ledger."""
+import argparse, csv, glob, json, math, os, re
 from collections import Counter
 from math import comb
 
-from nav.eval.vlfm_apexnav_style import LEDGER, feasible, jl, stuck_fire
-
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+LEDGER = ROOT + "/outputs/apexnav_online/labels/ledger.tsv"
+DIST, MAXN, ESC_N, ANGLE, FWD = 0.05, 25, 10, math.pi / 6, 1
 P = ROOT + "/planners/"
-# (planner, arm, run dirs: the first holding an episode wins, baseline arm of the planner)
 ARMS = [("ApexNav", "baseline", [P + "ApexNav_ros1/videos/hm3d_ros1_1000"]),
         ("ApexNav", "+ verification", [P + "ApexNav_ros1_zson/videos/hm3d_ros1_zson1000/gate"]),
         ("VLFM", "baseline", [P + "VLFM/outputs/hm3d_rec_raw1000/baseline"]),
         ("VLFM", "+ verification", [P + "VLFM/outputs/hm3d_rec_zson1000/gate"])]
 BINS = ["S", "FP", "No frontier", "Step out", "Stucking", "Other"]
 EYE = {"S": "S", "FS-perc": "FP", "FS-nav": ">1m"}
+
+
+def jl(p):
+    return [json.loads(l) for l in open(p) if l.strip()]
+
+
+def stuck_fire(steps):
+    """First step at which ApexNav's stuck rule would fire (None if never)."""
+    esc, ne, pts, cnt, ep = False, 0, [], 0, None
+    for prev, s in zip(steps, steps[1:]):
+        a, b = prev["habitat_pose"]["position"], s["habitat_pose"]["position"]
+        d, yaw = math.hypot(a[0] - b[0], a[2] - b[2]), s["pose"][2]
+        if not esc and d < DIST and prev["action"] == FWD:
+            if not any(math.hypot(q[0] - b[0], q[2] - b[2]) < DIST and abs(py - yaw) < ANGLE for q, py in pts):
+                esc, ne, ep = True, 0, (b, yaw)
+        if esc and d >= DIST:
+            esc = False
+        if esc and ne >= ESC_N:
+            esc = False
+            pts.append(ep)
+        elif esc:
+            ne += 1
+            continue
+        cnt = cnt + 1 if d < DIST else 0
+        if cnt >= MAXN:
+            return s["step"]
+    return None
+
+
+def feasible(m):
+    y = m["start_position"][1]
+    return any(y <= g["habitat_position"][1] < y + 2.0 for g in m["ground_truth_goals"])
 
 
 def run_name(d):
@@ -44,7 +61,7 @@ def apexnav_bin(result):
     if "stucking" in r: return "Stucking"
     if "no frontier" in r: return "No frontier"
     if "stepout" in r: return "Step out"
-    return "Other"   # infeasible, unknown failure
+    return "Other"
 
 
 def apexnav_episodes(d):
@@ -74,7 +91,7 @@ def vlfm_episodes(d):
         else:
             sp = glob.glob(os.path.dirname(e) + "/records/*/*/steps.jsonl")[0]
             if not feasible(json.load(open(os.path.dirname(sp) + "/meta.json"))): b = "Other"
-            elif stuck_fire(jl(sp), True): b = "Stucking"
+            elif stuck_fire(jl(sp)): b = "Stucking"
             else: b = apexnav_bin(r)
         out[ep] = (b, E["success"] == 1, E["spl"], r)
     return out
@@ -99,7 +116,7 @@ def main():
         for d in dirs:
             for ep, v in (apexnav_episodes if planner == "ApexNav" else vlfm_episodes)(d).items():
                 if ep in eps: continue
-                if a.eye:   # (bin, success, spl, result, eye label): success = eye S
+                if a.eye:
                     lab = led[(run_name(d), ep)]
                     b = EYE.get(lab, "Other" if v[0] in ("S", "FP") else v[0])
                     v = (b, lab == "S", v[2], v[3], lab)

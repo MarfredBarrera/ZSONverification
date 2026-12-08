@@ -1,6 +1,4 @@
 .git
-.agents
-.codex
 .env
 data
 outputs

@@ -1,24 +1,18 @@
-# Raw VLFM on HM3D ObjectNav. From this directory:
-#   VLFM_GPU=1 docker compose up -d        # the container sees only that one GPU
-#   docker compose down                    # and releases it
-# The service joins ZSONverification's compose network so a later step adapter can reach
-# the Verifier at http://zsonverification-dev-1:8772 (start `dev` there first).
-name: vlfm   # own compose project: the default ("docker") would share a network with ApexNav's compose
+name: vlfm
 services:
   vlfm:
     build:
       context: .
       dockerfile: Dockerfile.vlfm
     image: vlfm:latest
-    container_name: ${VLFM_NAME:-vlfm}   # a second container: VLFM_NAME=vlfm2 docker compose -p vlfm2 up -d
+    container_name: ${VLFM_NAME:-vlfm}
     hostname: ${VLFM_NAME:-vlfm}
-    # Only the chosen GPU is visible inside, so nothing here can touch a second one.
     gpus:
       - driver: nvidia
         device_ids: ["${VLFM_GPU:-1}"]
         capabilities: [gpu, utility, graphics, compute]
     shm_size: "8gb"
-    user: "${VLFM_USER:-0:0}"   # rootless docker: uid 0 is the host user
+    user: "${VLFM_USER:-0:0}"
     working_dir: /workspace/VLFM
     stdin_open: true
     tty: true
@@ -26,14 +20,12 @@ services:
     environment:
       NVIDIA_DRIVER_CAPABILITIES: all
       EGL_PLATFORM: surfaceless
-      # `nav` (and perception.*) of the parent repo, for the ZSON step adapter.
       PYTHONPATH: /workspace/VLFM:/workspace/ZSONverification
       OMP_NUM_THREADS: "${OMP_NUM_THREADS:-2}"
       MKL_NUM_THREADS: "${MKL_NUM_THREADS:-2}"
       OPENBLAS_NUM_THREADS: "${OPENBLAS_NUM_THREADS:-2}"
       HF_HOME: /cache/huggingface
       TORCH_HOME: /cache/torch
-      # VLM servers (distinct from ApexNav's 12181-12384); the clients read the same variables.
       GROUNDING_DINO_PORT: "12481"
       BLIP2ITM_PORT: "12482"
       SAM_PORT: "12483"
@@ -41,14 +33,12 @@ services:
     volumes:
       - ..:/workspace/VLFM
       - ../../..:/workspace/ZSONverification
-      # HM3D scenes + ObjectNav v2 episodes and the detector weights, shared with ApexNav (read-only).
-      - ${APEXNAV_DATA:-/ICONAS/users/marfred/apexnav_data}/scene_datasets:/workspace/VLFM/data/scene_datasets:ro
-      - ${APEXNAV_DATA:-/ICONAS/users/marfred/apexnav_data}/datasets:/workspace/VLFM/data/datasets:ro
-      - ${APEXNAV_DATA:-/ICONAS/users/marfred/apexnav_data}/groundingdino_swint_ogc.pth:/workspace/VLFM/data/groundingdino_swint_ogc.pth:ro
-      - ${APEXNAV_DATA:-/ICONAS/users/marfred/apexnav_data}/mobile_sam.pt:/workspace/VLFM/data/mobile_sam.pt:ro
-      - ${APEXNAV_DATA:-/ICONAS/users/marfred/apexnav_data}/yolov7-e6e.pt:/workspace/VLFM/data/yolov7-e6e.pt:ro
-      # BLIP-2 / EVA-ViT / bert-base weights (downloaded once by lavis/transformers).
-      - ${VLFM_CACHE:-/ICONAS/users/marfred/vlfm_cache}:/cache
+      - ${APEXNAV_DATA:?set APEXNAV_DATA}/scene_datasets:/workspace/VLFM/data/scene_datasets:ro
+      - ${APEXNAV_DATA:?set APEXNAV_DATA}/datasets:/workspace/VLFM/data/datasets:ro
+      - ${APEXNAV_DATA:?set APEXNAV_DATA}/groundingdino_swint_ogc.pth:/workspace/VLFM/data/groundingdino_swint_ogc.pth:ro
+      - ${APEXNAV_DATA:?set APEXNAV_DATA}/mobile_sam.pt:/workspace/VLFM/data/mobile_sam.pt:ro
+      - ${APEXNAV_DATA:?set APEXNAV_DATA}/yolov7-e6e.pt:/workspace/VLFM/data/yolov7-e6e.pt:ro
+      - ${VLFM_CACHE:?set VLFM_CACHE}:/cache
     networks:
       - default
       - verifier

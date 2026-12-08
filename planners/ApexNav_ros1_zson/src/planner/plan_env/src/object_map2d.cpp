@@ -545,7 +545,7 @@ void ObjectMap2D::getTopConfidenceObjectCloud(
   // Confidence filtering strategy
   // TODO: May need logic adjustment for relaxed no limited_confidence conditions
   if (!limited_confidence) {
-    // Include all objects without confidence filtering, except those the perception gate rejected
+    // Include all objects without confidence filtering
     for (auto object : objects_)
       if (object.verification_ != -1)
         top_objects.push_back(object);
@@ -577,7 +577,6 @@ void ObjectMap2D::getTopConfidenceObjectCloud(
     }
 
     // Fallback for extreme mode when no high-confidence objects exist
-    // Skipped with the gate on: it would send the agent to other-class objects no verification request can name
     if (extreme && top_object_clouds.empty() && !verification_enabled_) {
       pcl::shared_ptr<pcl::PointCloud<pcl::PointXYZ>> others_object_cloud;
       others_object_cloud.reset(new pcl::PointCloud<pcl::PointXYZ>());
@@ -646,7 +645,6 @@ void ObjectMap2D::getTopConfidenceObjectCloud(
 
 bool ObjectMap2D::isConfidenceObject(const ObjectCluster& obj)
 {
-  // A cluster the perception gate rejected is never a confident target
   if (obj.verification_ != -1 && obj.confidence_scores_[0] >= min_confidence_ &&
       obj.observation_nums_[0] >= min_observation_num_)
     return true;
@@ -672,7 +670,6 @@ void ObjectMap2D::getObjectConfidences(
   min_observation_num = min_observation_num_;
 }
 
-// Perception gate verdict of one cluster (see VerificationResult.msg). Cluster ids index objects_
 bool ObjectMap2D::setVerification(int id, int state)
 {
   if (id < 0 || id >= (int)objects_.size())
@@ -709,7 +706,6 @@ int ObjectMap2D::nearestCluster(const Vector2d& pos, double max_dist) const
   int best = -1;
   double best_dist = max_dist;
   for (const auto& object : objects_) {
-    // Rejected clusters, and clusters never seen as the target class, cannot stand for a target stop
     if (object.verification_ == -1 || object.confidence_scores_[0] <= 0.0)
       continue;
     for (const auto& cell : object.cells_) {
@@ -735,7 +731,7 @@ pcl::shared_ptr<pcl::PointCloud<pcl::PointXYZ>> ObjectMap2D::withoutSuppressed(
     const pcl::shared_ptr<pcl::PointCloud<pcl::PointXYZ>>& cloud, double radius) const
 {
   if (suppressed_positions_.empty() || !cloud)
-    return cloud;  // the gate never rejected a position: the cloud itself
+    return cloud;
   pcl::shared_ptr<pcl::PointCloud<pcl::PointXYZ>> kept(new pcl::PointCloud<pcl::PointXYZ>());
   for (const auto& point : cloud->points) {
     Vector2d p(point.x, point.y);

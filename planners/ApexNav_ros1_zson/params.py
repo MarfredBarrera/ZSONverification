@@ -12,7 +12,7 @@ class ROS_STATE:
     WAIT_ACTION_FINISH = 3
     PUB_ACTION = 4
     FINISH = 5
-    WAIT_VERIFICATION = 6  # perception gate: planner waits for a verdict
+    WAIT_VERIFICATION = 6
 
 
 class ACTION:
@@ -22,20 +22,6 @@ class ACTION:
     TURN_RIGHT = 3
     TURN_DOWN = 4
     TURN_UP = 5
-
-
-RESULT_TYPES = [
-    "success",
-    "infeasible",
-    "no frontier",
-    "false positive",
-    "stepout true negative",
-    "stepout feasible",
-    "stucking",
-    "[no frontier] false negative",
-    "[stucking] false negative",
-    "[stepout] false negative",
-]
 
 
 class FINAL_RESULT:
@@ -56,7 +42,6 @@ class EXPL_RESULT:
     SEARCH_EXTREME = 6
 
 
-# Result categories double as directory names under the run (the category string itself is what episodes.jsonl stores)
 RESULT_DIRNAMES = {"false positive": "false_positive"}
 
 
